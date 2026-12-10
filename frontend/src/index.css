@@ -1,0 +1,224 @@
+
+@import "tailwindcss";
+
+/* =========================================
+   PIPEGUARD DESIGN SYSTEM
+   Calm • Natural • Enterprise
+========================================= */
+
+:root {
+  /* Base colors */
+  --bg-base: #F7F5F0;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #EFECE5;
+  --border: #E3DFD5;
+
+  /* Text */
+  --text-primary: #2B2F2A;
+  --text-secondary: #5F6659;
+  --text-muted: #737A6D;
+
+  /* Accent */
+  --accent: #2F6F6B;
+  --accent-hover: #25605C;
+  --accent-subtle: #E3EFEC;
+  --accent-text: #FFFFFF;
+
+  /* Critical */
+  --sev-critical: #B8453A;
+  --sev-critical-bg: #F8E6E3;
+  --sev-critical-text: #9A3329;
+
+  /* High */
+  --sev-high: #C9702F;
+  --sev-high-bg: #F9EADB;
+  --sev-high-text: #96511C;
+
+  /* Medium */
+  --sev-medium: #B58A1E;
+  --sev-medium-bg: #F6EDCF;
+  --sev-medium-text: #7A5C0E;
+
+  /* Low */
+  --sev-low: #6F8FA3;
+  --sev-low-bg: #E4EEF3;
+  --sev-low-text: #3F6177;
+
+  /* Informational */
+  --sev-info: #9A9F93;
+  --sev-info-bg: #ECEAE4;
+  --sev-info-text: #5F6659;
+
+  /* Pipeline success */
+  --st-success: #4E8F5F;
+  --st-success-bg: #E4F0E6;
+  --st-success-text: #2F6B40;
+
+  /* Pipeline failed */
+  --st-failed: #B8453A;
+  --st-failed-bg: #F8E6E3;
+  --st-failed-text: #9A3329;
+
+  /* Pipeline running */
+  --st-running: #3E7CA6;
+  --st-running-bg: #E5EEF5;
+  --st-running-text: #2F5F86;
+
+  /* Pipeline queued */
+  --st-queued: #9A9F93;
+  --st-queued-bg: #ECEAE4;
+  --st-queued-text: #5F6659;
+
+  /* Pipeline canceled */
+  --st-canceled: #B5B8AD;
+
+  /* Policy blocked */
+  --st-blocked: #7B6BA8;
+  --st-blocked-bg: #ECE8F4;
+  --st-blocked-text: #5F4F8F;
+
+  /* Chart colors */
+  --chart-1: #2F6F6B;
+  --chart-2: #7FA99B;
+  --chart-3: #C9A35A;
+  --chart-4: #8E9FBF;
+  --chart-5: #B98C7A;
+  --chart-6: #A5B58A;
+
+  /* Typography */
+  --font-sans: Inter, "DM Sans", system-ui, sans-serif;
+
+  /* UI */
+  --radius-card: 12px;
+  --radius-button: 8px;
+
+  --shadow-card:
+    0 1px 2px rgba(43, 47, 42, 0.06);
+
+  color-scheme: light;
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  color: var(--text-primary);
+  background: var(--bg-base);
+}
+
+/* =========================================
+   TAILWIND COLOR MAPPING
+========================================= */
+
+@theme {
+  --color-background: #F7F5F0;
+  --color-surface: #FFFFFF;
+  --color-subtle: #EFECE5;
+  --color-border: #E3DFD5;
+
+  --color-primary: #2B2F2A;
+  --color-secondary: #5F6659;
+  --color-muted: #737A6D;
+
+  --color-accent: #2F6F6B;
+  --color-accent-hover: #25605C;
+  --color-accent-subtle: #E3EFEC;
+
+  --font-sans: Inter, "DM Sans", system-ui, sans-serif;
+}
+
+/* =========================================
+   GLOBAL RESET
+========================================= */
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+}
+
+/* =========================================
+   TYPOGRAPHY
+========================================= */
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 0;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* =========================================
+   LINKS
+========================================= */
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--accent-hover);
+}
+
+/* =========================================
+   SCROLLBAR
+========================================= */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #C9C5BA transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #C9C5BA;
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}

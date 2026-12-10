@@ -1,0 +1,9 @@
+
+rules:
+  - id: pipeguard.shell-command-injection
+    message: User-controlled input is passed to a shell command. This may lead to command injection.
+    severity: ERROR
+    languages:
+      - python
+    mode: search
+    pattern: subprocess.call($CMD, shell=True)

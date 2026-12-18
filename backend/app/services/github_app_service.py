@@ -28,28 +28,39 @@ def base64url_encode(data: bytes) -> str:
 def generate_github_app_jwt() -> str:
     """
     Generate a short-lived JWT for GitHub App authentication.
-    Uses the App ID and RSA private key.
+    Supports both environment-based and file-based private keys.
     """
 
     app_id = os.getenv("GITHUB_APP_ID")
     private_key_path = os.getenv("GITHUB_APP_PRIVATE_KEY_PATH")
+    private_key_value = os.getenv("GITHUB_APP_PRIVATE_KEY")
 
-    if not app_id or not private_key_path:
+    if not app_id or not (private_key_value or private_key_path):
         raise RuntimeError(
-            "GitHub App ID or private key path is not configured"
+            "GitHub App ID or private key is not configured"
         )
 
-    key_path = Path(private_key_path)
+    if private_key_value:
+        private_key_bytes = private_key_value.replace(
+            "\\n", "\n"
+        ).encode("utf-8")
 
-    if not key_path.is_absolute():
-        key_path = PROJECT_ROOT / key_path
+    else:
+        key_path = Path(private_key_path)
 
-    if not key_path.is_file():
-        raise RuntimeError("GitHub App private key file was not found")
+        if not key_path.is_absolute():
+            key_path = PROJECT_ROOT / key_path
+
+        if not key_path.is_file():
+            raise RuntimeError(
+                "GitHub App private key file was not found"
+            )
+
+        private_key_bytes = key_path.read_bytes()
 
     try:
         private_key = serialization.load_pem_private_key(
-            key_path.read_bytes(),
+            private_key_bytes,
             password=None
         )
     except (ValueError, TypeError) as error:
@@ -123,19 +134,19 @@ async def get_installation_access_token(
         response = await client.post(url, headers=headers)
 
         if response.status_code >= 400:
-           try:
-               error_data = response.json()
-               github_message = error_data.get(
-                   "message",
-                   "Unknown GitHub API error"
-               )
-           except ValueError:
-               github_message = "Unable to read GitHub error response"
+            try:
+                error_data = response.json()
+                github_message = error_data.get(
+                    "message",
+                    "Unknown GitHub API error"
+                )
+            except ValueError:
+                github_message = "Unable to read GitHub error response"
 
-           raise RuntimeError(
-               "GitHub installation access token request failed "
-               f"(HTTP {response.status_code}): {github_message}"
-           )
+            raise RuntimeError(
+                "GitHub installation access token request failed "
+                f"(HTTP {response.status_code}): {github_message}"
+            )
 
         token_data = response.json()
 
@@ -145,6 +156,7 @@ async def get_installation_access_token(
         )
 
     return token_data
+
 
 async def get_installation_repositories(
     installation_id: int

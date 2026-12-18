@@ -13,14 +13,23 @@ ENV_FILE = PROJECT_ROOT / "infrastructure" / ".env"
 load_dotenv(ENV_FILE)
 
 # Read database configuration
-DATABASE_URL = URL.create(
-    drivername="postgresql+psycopg",
-    username=os.getenv("POSTGRES_USER"),
-    password=os.getenv("POSTGRES_PASSWORD"),
-    host="localhost",
-    port=5432,
-    database=os.getenv("POSTGRES_DB"),
-)
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+if DATABASE_URL:
+    DATABASE_URL = DATABASE_URL.replace(
+        "postgresql://",
+        "postgresql+psycopg://",
+        1
+    )
+else:
+    DATABASE_URL = URL.create(
+        drivername="postgresql+psycopg",
+        username=os.getenv("POSTGRES_USER"),
+        password=os.getenv("POSTGRES_PASSWORD"),
+        host="localhost",
+        port=5432,
+        database=os.getenv("POSTGRES_DB"),
+    )
 
 # Create database engine
 engine = create_engine(

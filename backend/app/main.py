@@ -70,6 +70,7 @@ app = FastAPI(
     version="0.1.0"
 )
 
+
 @app.on_event("startup")
 def recover_interrupted_scans():
     db = SessionLocal()
@@ -105,6 +106,8 @@ def recover_interrupted_scans():
 
     finally:
         db.close()
+
+
 limiter = Limiter(key_func=get_remote_address)
 
 app.state.limiter = limiter
@@ -112,12 +115,21 @@ app.add_exception_handler(
     RateLimitExceeded,
     _rate_limit_exceeded_handler
 )
+
+# CORS configuration for local and production frontend
+FRONTEND_URL = os.getenv("FRONTEND_URL", "").rstrip("/")
+
+ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+if FRONTEND_URL:
+    ALLOWED_ORIGINS.append(FRONTEND_URL)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -368,8 +380,13 @@ async def github_callback(
 
         db.commit()
 
+        frontend_url = os.getenv(
+            "FRONTEND_URL",
+            "http://localhost:5173"
+        ).rstrip("/")
+        
         return RedirectResponse(
-             url="http://localhost:5173/integrations?github=connected"
+            url=f"{frontend_url}/integrations?github=connected"
         )
 
     except HTTPException:

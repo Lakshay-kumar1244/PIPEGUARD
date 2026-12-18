@@ -38,3 +38,14 @@ infrastructure/trivy-cache/
 
 # Local validation and testing projects
 test-projects/
+
+# Database backups
+*.dump
+pipeguard_backup_before_unique_constraint.sql
+
+# Local Cloudflare tunnel executable
+cloudflared-windows-amd64.exe
+
+# Private keys and certificates
+*.pem
+*.key

@@ -1,0 +1,126 @@
+
+name: PIPEGUARD Security Scan
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pipeguard-scan:
+    name: PIPEGUARD Security Assessment
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    env:
+      PIPEGUARD_API_URL: ${{ vars.PIPEGUARD_API_URL }}
+      PIPEGUARD_REPOSITORY_ID: ${{ vars.PIPEGUARD_REPOSITORY_ID }}
+      PIPEGUARD_CICD_TOKEN: ${{ secrets.PIPEGUARD_CICD_TOKEN }}
+
+    steps:
+      - name: Validate configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$PIPEGUARD_API_URL" ]]; then
+            echo "::error::PIPEGUARD_API_URL is not configured."
+            exit 1
+          fi
+
+          if [[ -z "$PIPEGUARD_REPOSITORY_ID" ]]; then
+            echo "::error::PIPEGUARD_REPOSITORY_ID is not configured."
+            exit 1
+          fi
+
+          if [[ -z "$PIPEGUARD_CICD_TOKEN" ]]; then
+            echo "::error::PIPEGUARD_CICD_TOKEN is not configured."
+            exit 1
+          fi
+
+      - name: Trigger PIPEGUARD scan
+        id: trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          API_URL="${PIPEGUARD_API_URL%/}"
+
+          response=$(curl --silent --show-error --fail-with-body \
+            --max-time 30 \
+            -X POST \
+            "${API_URL}/cicd/repositories/${PIPEGUARD_REPOSITORY_ID}/scans" \
+            -H "Authorization: Bearer ${PIPEGUARD_CICD_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d '{"scan_type":"full"}')
+
+          echo "Scan trigger response: ${response}"
+
+          scan_id=$(echo "$response" | jq -r '.id // empty')
+
+          if [[ -z "$scan_id" ]]; then
+            echo "::error::Scan ID was not returned by PIPEGUARD."
+            exit 1
+          fi
+
+          echo "scan_id=${scan_id}" >> "$GITHUB_OUTPUT"
+          echo "PIPEGUARD scan created successfully. Scan ID: ${scan_id}"
+
+      - name: Wait for scan and evaluate pipeline
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          API_URL="${PIPEGUARD_API_URL%/}"
+          SCAN_ID="${{ steps.trigger.outputs.scan_id }}"
+
+          MAX_ATTEMPTS=180
+          INTERVAL=10
+
+          for ((attempt=1; attempt<=MAX_ATTEMPTS; attempt++)); do
+
+            response=$(curl --silent --show-error --fail-with-body \
+              --max-time 30 \
+              "${API_URL}/cicd/scans/${SCAN_ID}" \
+              -H "Authorization: Bearer ${PIPEGUARD_CICD_TOKEN}")
+
+            status=$(echo "$response" | jq -r '.status // empty')
+            pipeline_status=$(echo "$response" | jq -r '.pipeline_status // empty')
+
+            echo "Attempt ${attempt}/${MAX_ATTEMPTS}"
+            echo "Scan status: ${status}"
+            echo "Pipeline status: ${pipeline_status:-Pending}"
+
+            if [[ "$status" == "failed" ]]; then
+              echo "::error::PIPEGUARD scan execution failed."
+              exit 1
+            fi
+
+            if [[ "$status" == "completed" ]]; then
+
+              if [[ "$pipeline_status" == "passed" ]]; then
+                echo "PIPEGUARD security assessment passed."
+                exit 0
+
+              elif [[ "$pipeline_status" == "blocked" ]]; then
+                echo "::error::PIPEGUARD security policy blocked this pipeline."
+                exit 1
+
+              else
+                echo "::error::Scan completed but returned an invalid or missing pipeline_status."
+                exit 1
+              fi
+            fi
+
+            if [[ "$status" != "pending" && "$status" != "running" ]]; then
+              echo "::error::Unexpected scan status: ${status}"
+              exit 1
+            fi
+
+            sleep "$INTERVAL"
+          done
+
+          echo "::error::Timed out waiting for PIPEGUARD scan completion."
+          exit 1

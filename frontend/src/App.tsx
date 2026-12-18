@@ -1,11 +1,26 @@
-import VulnerabilitiesPage from "./pages/VulnerabilitiesPage";
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from "react-router-dom";
+
+import {
+  BrowserRouter,
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+} from "react-router-dom";
 
 import MainLayout from "./layouts/MainLayout";
 import LoginPage from "./pages/LoginPage";
 import OverviewPage from "./pages/OverviewPage";
 import RepositoriesPage from "./pages/RepositoriesPage";
 import SecurityScansPage from "./pages/SecurityScansPage";
+import VulnerabilitiesPage from "./pages/VulnerabilitiesPage";
+import IntegrationsPage from "./pages/IntegrationsPage";
+import PoliciesPage from "./pages/PoliciesPage";
+import ReportsPage from "./pages/ReportsPage";
+import ActivityPage from "./pages/ActivityPage";
+import SettingsPage from "./pages/SettingsPage";
+import HelpSupportPage from "./pages/HelpSupportPage";
+import SignupPage from "./pages/SignupPage";
+import { OrganizationProvider } from "./contexts/OrganizationContext";
 
 function ProtectedRoute() {
   const token = sessionStorage.getItem("pipeguard_access_token");
@@ -17,41 +32,36 @@ function ProtectedRoute() {
   return <Outlet />;
 }
 
-function PagePlaceholder({ title }: { title: string }) {
-  return (
-    <section className="space-y-2">
-      <p className="text-xs font-medium uppercase tracking-wider text-muted">
-        PIPEGUARD / Workspace
-      </p>
-
-      <h1 className="text-2xl font-semibold tracking-tight text-primary">
-        {title}
-      </h1>
-
-      <p className="text-sm text-secondary">
-        Manage and monitor your software security from here.
-      </p>
-    </section>
-  );
-}
-
 function App() {
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<SignupPage />} />
 
         <Route element={<ProtectedRoute />}>
-          <Route element={<MainLayout />}>
-            <Route path="/" element={<Navigate to="/overview" replace />} />
+          <Route
+            element={
+              <OrganizationProvider>
+                <MainLayout />
+              </OrganizationProvider>
+            }
+          >
+            <Route
+              path="/"
+              element={<Navigate to="/overview" replace />}
+            />
 
             <Route path="/overview" element={<OverviewPage />} />
 
-            <Route path="/repositories" element={<RepositoriesPage />} />
+            <Route
+              path="/repositories"
+              element={<RepositoriesPage />}
+            />
 
             <Route
               path="/integrations"
-              element={<PagePlaceholder title="Integrations" />}
+              element={<IntegrationsPage />}
             />
 
             <Route
@@ -66,22 +76,27 @@ function App() {
 
             <Route
               path="/policies"
-              element={<PagePlaceholder title="Security Policies" />}
+              element={<PoliciesPage />}
             />
 
             <Route
               path="/reports"
-              element={<PagePlaceholder title="Reports & Analytics" />}
+              element={<ReportsPage />}
             />
 
             <Route
               path="/activity"
-              element={<PagePlaceholder title="Activity" />}
+              element={<ActivityPage />}
             />
 
             <Route
               path="/settings"
-              element={<PagePlaceholder title="Workspace Settings" />}
+              element={<SettingsPage />}
+            />
+
+            <Route
+              path="/help"
+              element={<HelpSupportPage />}
             />
 
             <Route

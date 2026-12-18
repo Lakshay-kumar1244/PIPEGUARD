@@ -26,6 +26,9 @@ def execute_gitleaks_scan(
     """
     Coordinate Gitleaks, Trivy and Semgrep scanning,
     save findings in PostgreSQL and evaluate security policy.
+
+    The scan must already be claimed by run_scan_task()
+    before this function is called.
     """
 
     scan = (
@@ -37,16 +40,13 @@ def execute_gitleaks_scan(
     if not scan:
         raise ValueError("Scan job not found")
 
-    if scan.status != "pending":
-        raise ValueError("Only pending scans can be executed")
+    if scan.status != "running":
+        raise ValueError(
+            "Scan must be in running status before execution."
+        )
 
     try:
-        # Step 1: Mark scan as running
-        scan.status = "running"
-        scan.started_at = datetime.now(timezone.utc)
-        db.commit()
-
-        # Step 2: Run Gitleaks
+        # Step 1: Run Gitleaks
         gitleaks_findings = run_gitleaks_scan(source_path)
 
         gitleaks_saved = save_gitleaks_findings(
@@ -55,7 +55,7 @@ def execute_gitleaks_scan(
             findings=gitleaks_findings
         )
 
-        # Step 3: Run Trivy
+        # Step 2: Run Trivy
         trivy_findings = run_trivy_scan(source_path)
 
         trivy_saved = save_trivy_findings(
@@ -64,7 +64,7 @@ def execute_gitleaks_scan(
             findings=trivy_findings
         )
 
-        # Step 4: Run Semgrep
+        # Step 3: Run Semgrep
         semgrep_findings = run_semgrep_scan(source_path)
 
         semgrep_saved = save_semgrep_findings(
@@ -73,7 +73,7 @@ def execute_gitleaks_scan(
             findings=semgrep_findings
         )
 
-        # Step 5: Retrieve all saved findings
+        # Step 4: Retrieve all saved findings
         saved_findings = (
             db.query(models.Vulnerability)
             .filter(
@@ -82,8 +82,28 @@ def execute_gitleaks_scan(
             .all()
         )
 
+        # Step 5: Retrieve the active policy for this organization
+        active_policy = (
+            db.query(models.Policy)
+            .filter(
+                models.Policy.organization_id
+                == scan.repository.organization_id,
+                models.Policy.is_active == True
+            )
+            .order_by(models.Policy.created_at.desc())
+            .first()
+        )
+
+        if not active_policy:
+            raise ValueError(
+                "No active security policy found for this organization."
+            )
+
         # Step 6: Evaluate security policy
-        policy_result = evaluate_scan(saved_findings)
+        policy_result = evaluate_scan(
+            saved_findings,
+            policy=active_policy.rules
+        )
 
         # Save pipeline decision separately from scan execution status
         scan = (
@@ -140,7 +160,7 @@ def execute_gitleaks_scan(
             .first()
         )
 
-        if scan:
+        if scan and scan.status == "running":
             scan.status = "failed"
             scan.pipeline_status = None
             scan.error_message = str(error)[:1000]

@@ -5,10 +5,19 @@ import tempfile
 from pathlib import Path
 
 
+
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+REQUIRED_FIELDS = ("Fingerprint", "File", "StartLine")
+
+
 def run_gitleaks_scan(source_path: str) -> list:
     """
-    Run Gitleaks against a source directory using Docker
-    and return the detected findings as Python dictionaries.
+    Run Gitleaks using Docker and return validated findings.
     """
 
     source = Path(source_path).resolve()
@@ -53,9 +62,52 @@ def run_gitleaks_scan(source_path: str) -> list:
             )
 
         if not report_path.exists():
-            raise RuntimeError("Gitleaks did not generate a report")
+            raise RuntimeError(
+                "Gitleaks did not generate a report"
+            )
 
-        with report_path.open("r", encoding="utf-8") as report_file:
-            findings = json.load(report_file)
+        try:
+            with report_path.open("r", encoding="utf-8") as file:
+                findings = json.load(file)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(
+                "Gitleaks generated invalid JSON"
+            ) from error
+
+        if not isinstance(findings, list):
+            raise RuntimeError(
+                "Invalid Gitleaks report: expected a list"
+            )
+
+        for index, finding in enumerate(findings):
+            if not isinstance(finding, dict):
+                raise RuntimeError(
+                    f"Invalid Gitleaks finding at index {index}"
+                )
+
+            for field in REQUIRED_FIELDS:
+                if field not in finding:
+                    raise RuntimeError(
+                        f"Gitleaks finding {index} missing field: {field}"
+                    )
+
+            if not isinstance(finding["Fingerprint"], str) or not finding["Fingerprint"].strip():
+                raise RuntimeError(
+                    f"Invalid Gitleaks fingerprint at index {index}"
+                )
+
+            if not isinstance(finding["File"], str):
+                raise RuntimeError(
+                    f"Invalid Gitleaks file path at index {index}"
+                )
+
+            if (
+                not isinstance(finding["StartLine"], int)
+                or isinstance(finding["StartLine"], bool)
+                or finding["StartLine"] < 1
+            ):
+                raise RuntimeError(
+                    f"Invalid Gitleaks line number at index {index}"
+                )
 
         return findings

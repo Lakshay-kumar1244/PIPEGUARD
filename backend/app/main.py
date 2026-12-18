@@ -1,36 +1,65 @@
 import os
 import secrets
 import hashlib
-
+import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi.responses import RedirectResponse
 from dotenv import load_dotenv
-from pathlib import Path
 
-from fastapi import BackgroundTasks
-from app.services.background_tasks import run_scan_task
-from app.services.scan_orchestrator import execute_gitleaks_scan
-from fastapi import Depends, status
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+    status
+)
+from fastapi.responses import RedirectResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app import models, schemas
-from app.database import get_db
-from app.security import hash_password
-from fastapi import FastAPI, HTTPException
-from app.database import check_database_connection
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from app.security import verify_password, create_access_token
-from app.security import decode_access_token
-from fastapi.middleware.cors import CORSMiddleware
+from app.database import (
+    get_db,
+    check_database_connection,
+    SessionLocal
+)
+from app.security import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    generate_cicd_token,
+    hash_cicd_token,
+    decode_access_token
+)
+
+from app.services.background_tasks import run_scan_task
+from app.services.scan_orchestrator import execute_gitleaks_scan
 from app.services.github_service import (
     exchange_github_code,
-    get_github_user
+    get_github_user,
+    get_github_repositories
 )
 from app.services.github_encryption import encrypt_token
 from app.services.github_token_service import get_valid_github_access_token
-from app.services.github_service import get_github_repositories
+
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
+from app.services.github_webhook_service import (
+    verify_github_webhook_signature
+)
+from app.services.github_app_service import (
+    get_installation_repositories
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / "infrastructure" / ".env"
 
@@ -39,6 +68,49 @@ app = FastAPI(
     title="CI/CD Pipeline Exposure Management",
     description="Automated DevSecOps platform for vulnerability detection, risk assessment and security enforcement.",
     version="0.1.0"
+)
+
+@app.on_event("startup")
+def recover_interrupted_scans():
+    db = SessionLocal()
+
+    try:
+        current_time = datetime.now(timezone.utc)
+
+        interrupted_scans = (
+            db.query(models.ScanJob)
+            .filter(models.ScanJob.status == "running")
+            .update(
+                {
+                    models.ScanJob.status: "failed",
+                    models.ScanJob.pipeline_status: None,
+                    models.ScanJob.error_message:
+                        "Scan interrupted due to backend restart.",
+                    models.ScanJob.completed_at: current_time
+                },
+                synchronize_session=False
+            )
+        )
+
+        db.commit()
+
+        if interrupted_scans:
+            print(
+                f"Recovered {interrupted_scans} interrupted scan(s)."
+            )
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db.close()
+limiter = Limiter(key_func=get_remote_address)
+
+app.state.limiter = limiter
+app.add_exception_handler(
+    RateLimitExceeded,
+    _rate_limit_exceeded_handler
 )
 app.add_middleware(
     CORSMiddleware,
@@ -93,6 +165,39 @@ def get_current_user(
 
     return current_user
 
+
+def get_current_cicd_token(
+    authorization: str = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db)
+):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid CI/CD authorization token"
+        )
+
+    plain_token = authorization.replace("Bearer ", "", 1).strip()
+
+    token_hash = hash_cicd_token(plain_token)
+
+    cicd_token = (
+        db.query(models.CICDToken)
+        .filter(
+            models.CICDToken.token_hash == token_hash,
+            models.CICDToken.is_active == True
+        )
+        .first()
+    )
+
+    if not cicd_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or revoked CI/CD token"
+        )
+
+    return cicd_token
+
+
 @app.get("/github/connect")
 def connect_github(
     current_user: models.User = Depends(get_current_user),
@@ -143,10 +248,10 @@ def connect_github(
         + urlencode(params)
     )
 
-    return RedirectResponse(
-        url=github_url,
-        status_code=302
-    )
+    # Return the authorization URL to the authenticated frontend.
+    return {
+        "authorization_url": github_url
+    }
 
 @app.get("/github/callback")
 async def github_callback(
@@ -263,10 +368,9 @@ async def github_callback(
 
         db.commit()
 
-        return {
-            "message": "GitHub account connected successfully",
-            "github_username": github_username
-        }
+        return RedirectResponse(
+             url="http://localhost:5173/integrations?github=connected"
+        )
 
     except HTTPException:
         raise
@@ -453,9 +557,24 @@ async def import_github_repository(
         )
 
         db.add(new_repository)
-        db.commit()
-        db.refresh(new_repository)
+        try:
+           db.commit()
+           db.refresh(new_repository)
 
+        except IntegrityError as error:
+           db.rollback()
+
+           constraint_name = getattr(
+               getattr(error.orig, "diag", None),
+               "constraint_name",
+               None
+           )
+
+           if constraint_name == "uq_repository_org_provider_full_name":
+               raise HTTPException(
+                   status_code=409,
+                   detail="Repository already imported into this organization"
+               )
         return {
             "message": "GitHub repository imported successfully",
             "repository_id": new_repository.id,
@@ -544,8 +663,11 @@ def register_user(
     db.refresh(new_user)
 
     return new_user
+
 @app.post("/auth/login")
+@limiter.limit("5/minute")
 def login_user(
+    request: Request,
     user: schemas.UserLogin,
     db: Session = Depends(get_db)
 ):
@@ -638,7 +760,6 @@ def get_my_profile(
     return current_user
 
 
-
 @app.post(
     "/organizations",
     response_model=schemas.OrganizationResponse,
@@ -677,6 +798,296 @@ def get_organizations(
     )
 
     return organizations
+
+
+@app.post(
+    "/organizations/{organization_id}/policies",
+    response_model=schemas.PolicyResponse,
+    status_code=status.HTTP_201_CREATED
+)
+def create_policy(
+    organization_id: int,
+    policy: schemas.PolicyCreate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    organization = db.query(models.Organization).filter(
+        models.Organization.id == organization_id,
+        models.Organization.owner_id == current_user.id
+    ).first()
+
+    if not organization:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found or access denied."
+        )
+
+    # Deactivate existing active policies if the new policy is active
+    if policy.is_active:
+        db.query(models.Policy).filter(
+            models.Policy.organization_id == organization_id,
+            models.Policy.is_active == True
+        ).update(
+            {models.Policy.is_active: False},
+            synchronize_session=False
+        )
+
+    new_policy = models.Policy(
+        organization_id=organization_id,
+        name=policy.name,
+        description=policy.description,
+        rules=policy.rules,
+        is_active=policy.is_active
+    )
+
+    db.add(new_policy)
+    db.commit()
+    db.refresh(new_policy)
+
+    return new_policy
+
+@app.get(
+    "/organizations/{organization_id}/policies",
+    response_model=list[schemas.PolicyResponse]
+)
+def get_organization_policies(
+    organization_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    organization = db.query(models.Organization).filter(
+        models.Organization.id == organization_id,
+        models.Organization.owner_id == current_user.id
+    ).first()
+
+    if not organization:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found or access denied."
+        )
+
+    policies = db.query(models.Policy).filter(
+        models.Policy.organization_id == organization_id
+    ).order_by(models.Policy.created_at.desc()).all()
+
+    return policies
+
+
+@app.post(
+    "/organizations/{organization_id}/cicd-tokens",
+    response_model=schemas.CICDTokenCreatedResponse,
+    status_code=status.HTTP_201_CREATED
+)
+def create_cicd_token(
+    organization_id: int,
+    token_data: schemas.CICDTokenCreate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Verify organization ownership.
+    organization = (
+        db.query(models.Organization)
+        .filter(
+            models.Organization.id == organization_id,
+            models.Organization.owner_id == current_user.id
+        )
+        .first()
+    )
+
+    if not organization:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found or access denied"
+        )
+
+    # Generate the token and store only its hash.
+    plain_token = generate_cicd_token()
+
+    new_token = models.CICDToken(
+        organization_id=organization_id,
+        name=token_data.name,
+        token_hash=hash_cicd_token(plain_token)
+    )
+
+    db.add(new_token)
+    db.commit()
+    db.refresh(new_token)
+
+    # Return the plaintext token only once.
+    return {
+        "id": new_token.id,
+        "organization_id": new_token.organization_id,
+        "name": new_token.name,
+        "is_active": new_token.is_active,
+        "created_at": new_token.created_at,
+        "token": plain_token
+    }
+
+
+@app.get(
+    "/organizations/{organization_id}/cicd-tokens",
+    response_model=list[schemas.CICDTokenResponse]
+)
+def get_cicd_tokens(
+    organization_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Verify organization ownership.
+    organization = (
+        db.query(models.Organization)
+        .filter(
+            models.Organization.id == organization_id,
+            models.Organization.owner_id == current_user.id
+        )
+        .first()
+    )
+
+    if not organization:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found or access denied"
+        )
+
+    return (
+        db.query(models.CICDToken)
+        .filter(models.CICDToken.organization_id == organization_id)
+        .order_by(models.CICDToken.created_at.desc())
+        .all()
+    )
+
+
+@app.delete(
+    "/organizations/{organization_id}/cicd-tokens/{token_id}",
+    status_code=status.HTTP_200_OK
+)
+def revoke_cicd_token(
+    organization_id: int,
+    token_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # Verify organization ownership.
+    organization = (
+        db.query(models.Organization)
+        .filter(
+            models.Organization.id == organization_id,
+            models.Organization.owner_id == current_user.id
+        )
+        .first()
+    )
+
+    if not organization:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found or access denied"
+        )
+
+    # Find the token belonging to this organization.
+    cicd_token = (
+        db.query(models.CICDToken)
+        .filter(
+            models.CICDToken.id == token_id,
+            models.CICDToken.organization_id == organization_id
+        )
+        .first()
+    )
+
+    if not cicd_token:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="CI/CD token not found"
+        )
+
+    if not cicd_token.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CI/CD token is already revoked"
+        )
+
+    cicd_token.is_active = False
+
+    db.commit()
+
+    return {
+        "message": "CI/CD token revoked successfully",
+        "token_id": token_id
+    }
+
+
+@app.patch(
+    "/policies/{policy_id}",
+    response_model=schemas.PolicyResponse
+)
+def update_policy(
+    policy_id: int,
+    policy_update: schemas.PolicyUpdate,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    existing_policy = db.query(models.Policy).join(
+        models.Organization,
+        models.Policy.organization_id == models.Organization.id
+    ).filter(
+        models.Policy.id == policy_id,
+        models.Organization.owner_id == current_user.id
+    ).first()
+
+    if not existing_policy:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Policy not found or access denied."
+        )
+
+    update_data = policy_update.model_dump(exclude_unset=True)
+
+    # Deactivate other policies when this policy is activated
+    if update_data.get("is_active") is True:
+        db.query(models.Policy).filter(
+            models.Policy.organization_id == existing_policy.organization_id,
+            models.Policy.id != existing_policy.id,
+            models.Policy.is_active == True
+        ).update(
+            {models.Policy.is_active: False},
+            synchronize_session=False
+        )
+
+    for field, value in update_data.items():
+        setattr(existing_policy, field, value)
+
+    db.commit()
+    db.refresh(existing_policy)
+
+    return existing_policy
+
+@app.delete(
+    "/policies/{policy_id}",
+    status_code=status.HTTP_204_NO_CONTENT
+)
+def delete_policy(
+    policy_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    existing_policy = db.query(models.Policy).join(
+        models.Organization,
+        models.Policy.organization_id == models.Organization.id
+    ).filter(
+        models.Policy.id == policy_id,
+        models.Organization.owner_id == current_user.id
+    ).first()
+
+    if not existing_policy:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Policy not found or access denied."
+        )
+
+    db.delete(existing_policy)
+    db.commit()
+
+    return None
+
 
 
 @app.post(
@@ -763,6 +1174,7 @@ def get_repositories(
     return repositories
 
 
+
 @app.post(
     "/repositories/{repository_id}/scans",
     response_model=schemas.ScanJobResponse,
@@ -771,11 +1183,11 @@ def get_repositories(
 def create_scan_job(
     repository_id: int,
     scan: schemas.ScanJobCreate,
+    background_tasks: BackgroundTasks,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    # Verify that the repository belongs to an organization
-    # owned by the logged-in user
+    # Step 1: Verify repository ownership
     repository = (
         db.query(models.Repository)
         .join(models.Organization)
@@ -792,7 +1204,7 @@ def create_scan_job(
             detail="Repository not found or access denied"
         )
 
-    # Create a new scan job
+    # Step 2: Create scan job
     new_scan = models.ScanJob(
         repository_id=repository.id,
         triggered_by_user_id=current_user.id,
@@ -803,6 +1215,13 @@ def create_scan_job(
     db.add(new_scan)
     db.commit()
     db.refresh(new_scan)
+
+    # Step 3: Schedule background execution
+    background_tasks.add_task(
+        run_scan_task,
+        new_scan.id,
+        repository.id
+    )
 
     return new_scan
 
@@ -944,6 +1363,94 @@ def get_scan_vulnerabilities(
     return vulnerabilities
 
 
+@app.post(
+    "/cicd/repositories/{repository_id}/scans",
+    response_model=schemas.ScanJobResponse,
+    status_code=status.HTTP_201_CREATED
+)
+def trigger_cicd_scan(
+    repository_id: int,
+    scan_data: schemas.ScanJobCreate,
+    background_tasks: BackgroundTasks,
+    cicd_token: models.CICDToken = Depends(get_current_cicd_token),
+    db: Session = Depends(get_db)
+):
+    # Verify that the repository belongs to the token's organization.
+    repository = (
+        db.query(models.Repository)
+        .filter(
+            models.Repository.id == repository_id,
+            models.Repository.organization_id == cicd_token.organization_id
+        )
+        .first()
+    )
+
+    if not repository:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Repository not found or access denied"
+        )
+
+    if repository.provider != "github":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only GitHub repositories are supported"
+        )
+
+    if not repository.github_connection_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GitHub connection is not linked to this repository"
+        )
+
+    # Create the scan job.
+    new_scan = models.ScanJob(
+        repository_id=repository.id,
+        triggered_by_user_id=None,
+        scan_type=scan_data.scan_type,
+        status="pending"
+    )
+
+    db.add(new_scan)
+    db.commit()
+    db.refresh(new_scan)
+
+    # Schedule the existing background scanning workflow.
+    background_tasks.add_task(
+        run_scan_task,
+        new_scan.id,
+        repository.id
+    )
+
+    return new_scan
+
+
+@app.get(
+    "/cicd/scans/{scan_id}",
+    response_model=schemas.ScanJobResponse
+)
+def get_cicd_scan_status(
+    scan_id: int,
+    cicd_token: models.CICDToken = Depends(get_current_cicd_token),
+    db: Session = Depends(get_db)
+):
+    scan = (
+        db.query(models.ScanJob)
+        .join(models.Repository)
+        .filter(
+            models.ScanJob.id == scan_id,
+            models.Repository.organization_id == cicd_token.organization_id
+        )
+        .first()
+    )
+
+    if not scan:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scan not found or access denied"
+        )
+
+    return scan
 
 
 @app.post("/repositories/{repository_id}/scans/{scan_id}/execute")
@@ -1017,4 +1524,699 @@ def execute_repository_scan(
         "repository_id": repository_id,
         "status": "queued",
         "message": "GitHub repository scan has been scheduled"
+    }
+
+
+async def process_github_installation_created(payload: dict, db: Session):
+    """Save a GitHub App installation and synchronize its repositories."""
+
+    installation = payload.get("installation", {})
+    account = installation.get("account", {})
+
+    installation_id = installation.get("id")
+    account_id = account.get("id")
+    account_login = account.get("login")
+    account_type = account.get("type")
+
+    if not all([installation_id, account_id, account_login, account_type]):
+        raise ValueError("Incomplete GitHub installation information")
+
+    # This initial mapping handles the confirmed personal-account installation.
+    if account_type != "User":
+        raise ValueError(
+            "Organization-account installation mapping is not configured yet"
+        )
+
+    # Match the GitHub account to an existing authenticated PIPEGUARD user.
+    github_connection = (
+        db.query(models.GitHubConnection)
+        .filter(
+            models.GitHubConnection.github_user_id == str(account_id)
+        )
+        .first()
+    )
+
+    if not github_connection:
+        raise ValueError(
+            "No PIPEGUARD GitHub connection matches this GitHub account"
+        )
+
+    # Resolve the explicitly configured PIPEGUARD organization.
+    organization_id = os.getenv("GITHUB_APP_DEFAULT_ORGANIZATION_ID")
+
+    if not organization_id or not organization_id.isdigit():
+        raise ValueError(
+            "GITHUB_APP_DEFAULT_ORGANIZATION_ID is not configured correctly"
+        )
+
+    organization = (
+        db.query(models.Organization)
+        .filter(
+            models.Organization.id == int(organization_id),
+            models.Organization.owner_id == github_connection.user_id
+        )
+        .first()
+    )
+
+    if not organization:
+        raise ValueError(
+            "Configured PIPEGUARD organization does not belong to this user"
+        )
+
+    # Create or update the installation record.
+    app_installation = (
+        db.query(models.GitHubAppInstallation)
+        .filter(
+            models.GitHubAppInstallation.installation_id == installation_id
+        )
+        .first()
+    )
+
+    if app_installation:
+        app_installation.account_id = account_id
+        app_installation.account_login = account_login
+        app_installation.account_type = account_type
+        app_installation.organization_id = organization.id
+        app_installation.status = "active"
+        app_installation.suspended_at = None
+    else:
+        app_installation = models.GitHubAppInstallation(
+            installation_id=installation_id,
+            account_id=account_id,
+            account_login=account_login,
+            account_type=account_type,
+            organization_id=organization.id,
+            status="active"
+        )
+        db.add(app_installation)
+        db.flush()
+
+    # Retrieve repositories accessible to this installation.
+    repositories = await get_installation_repositories(installation_id)
+
+    imported_count = 0
+    updated_count = 0
+
+    for repo_data in repositories:
+        full_name = repo_data.get("full_name")
+        repo_name = repo_data.get("name")
+
+        if not full_name or not repo_name:
+            continue
+
+        repository = (
+            db.query(models.Repository)
+            .filter(
+                models.Repository.organization_id == organization.id,
+                models.Repository.provider == "github",
+                models.Repository.full_name == full_name
+            )
+            .first()
+        )
+
+        if repository:
+            repository.name = repo_name
+            repository.clone_url = repo_data.get("clone_url")
+            repository.default_branch = (
+                repo_data.get("default_branch") or "main"
+            )
+            repository.github_app_installation_id = app_installation.id
+            updated_count += 1
+        else:
+            repository = models.Repository(
+                organization_id=organization.id,
+                github_app_installation_id=app_installation.id,
+                name=repo_name,
+                full_name=full_name,
+                provider="github",
+                clone_url=repo_data.get("clone_url"),
+                default_branch=repo_data.get("default_branch") or "main"
+            )
+            db.add(repository)
+            imported_count += 1
+
+    db.commit()
+
+    return {
+        "installation_id": installation_id,
+        "account": account_login,
+        "organization_id": organization.id,
+        "repositories_found": len(repositories),
+        "repositories_imported": imported_count,
+        "repositories_updated": updated_count
+    }
+
+
+
+def process_github_repository_event(
+    payload: dict,
+    action: str,
+    db: Session
+):
+    """Synchronize repository changes received from GitHub."""
+
+    repository_data = payload.get("repository", {})
+    installation_data = payload.get("installation", {})
+
+    installation_id = installation_data.get("id")
+    full_name = repository_data.get("full_name")
+    repo_name = repository_data.get("name")
+
+    if not installation_id:
+        raise ValueError("Missing GitHub installation ID")
+
+    if not full_name or not repo_name:
+        raise ValueError("Incomplete GitHub repository information")
+
+    app_installation = (
+        db.query(models.GitHubAppInstallation)
+        .filter(
+            models.GitHubAppInstallation.installation_id == installation_id,
+            models.GitHubAppInstallation.status == "active"
+        )
+        .first()
+    )
+
+    if not app_installation:
+        raise ValueError("Active GitHub App installation not found")
+
+    # Find the repository within the mapped PIPEGUARD organization.
+    repository = (
+        db.query(models.Repository)
+        .filter(
+            models.Repository.organization_id == app_installation.organization_id,
+            models.Repository.provider == "github",
+            models.Repository.full_name == full_name
+        )
+        .first()
+    )
+
+    if action == "deleted":
+
+        if repository:
+            repository.status = "deleted"
+
+    elif action in [
+        "created",
+        "renamed",
+        "edited",
+        "archived",
+        "unarchived"
+    ]:
+
+        # Find the previous record when a repository is renamed.
+        if action == "renamed":
+
+            previous_name = (
+                payload.get("changes", {})
+                .get("repository", {})
+                .get("name", {})
+                .get("from")
+            )
+
+            if previous_name:
+                owner_login = repository_data.get(
+                    "owner", {}
+                ).get("login")
+
+                if owner_login:
+                    old_full_name = f"{owner_login}/{previous_name}"
+
+                    old_repository = (
+                        db.query(models.Repository)
+                        .filter(
+                            models.Repository.organization_id == app_installation.organization_id,
+                            models.Repository.provider == "github",
+                            models.Repository.full_name == old_full_name
+                        )
+                        .first()
+                    )
+
+                    if old_repository:
+                        repository = old_repository
+
+        if repository:
+
+            repository.name = repo_name
+            repository.full_name = full_name
+            repository.clone_url = repository_data.get("clone_url")
+            repository.default_branch = (
+                repository_data.get("default_branch") or "main"
+            )
+            repository.github_app_installation_id = app_installation.id
+
+            repository.status = (
+                "archived"
+                if repository_data.get("archived", False)
+                else "active"
+            )
+
+        elif action in ["created", "unarchived"]:
+
+            repository = models.Repository(
+                organization_id=app_installation.organization_id,
+                github_app_installation_id=app_installation.id,
+                name=repo_name,
+                full_name=full_name,
+                provider="github",
+                clone_url=repository_data.get("clone_url"),
+                default_branch=repository_data.get("default_branch") or "main",
+                status=(
+                    "archived"
+                    if repository_data.get("archived", False)
+                    else "active"
+                )
+            )
+
+            db.add(repository)
+
+    else:
+        raise ValueError(
+            f"Unsupported repository event action: {action}"
+        )
+
+    db.commit()
+
+    return {
+        "action": action,
+        "repository": full_name,
+        "status": repository.status if repository else None,
+        "synchronized": True
+    }
+
+
+def process_github_scan_event(
+    payload: dict,
+    event_type: str,
+    db: Session,
+    background_tasks: BackgroundTasks
+):
+    """Create and schedule a scan for GitHub push or pull request events."""
+
+    repository_data = payload.get("repository", {})
+    installation_data = payload.get("installation", {})
+
+    installation_id = installation_data.get("id")
+    full_name = repository_data.get("full_name")
+
+    if not installation_id:
+        raise ValueError("Missing GitHub installation ID")
+
+    if not full_name:
+        raise ValueError("Missing GitHub repository information")
+
+    # Only process supported GitHub event types.
+    if event_type == "push":
+
+        # Ignore deleted branches and empty push events.
+        if payload.get("deleted", False):
+            return {
+                "event": event_type,
+                "repository": full_name,
+                "message": "Deleted branch push ignored"
+            }
+
+        commit_sha = payload.get("after")
+
+        if not commit_sha or set(commit_sha) == {"0"}:
+            return {
+                "event": event_type,
+                "repository": full_name,
+                "message": "No valid commit to scan"
+            }
+
+    elif event_type == "pull_request":
+
+        action = payload.get("action")
+
+        if action not in ["opened", "synchronize", "reopened"]:
+            return {
+                "event": event_type,
+                "action": action,
+                "repository": full_name,
+                "message": "Pull request action does not require a scan"
+            }
+
+        commit_sha = (
+            payload.get("pull_request", {})
+            .get("head", {})
+            .get("sha")
+        )
+
+        if not commit_sha:
+            raise ValueError("Missing pull request head commit SHA")
+
+    else:
+        raise ValueError(
+            f"Unsupported GitHub scan event: {event_type}"
+        )
+
+    # Find the active GitHub App installation.
+    app_installation = (
+        db.query(models.GitHubAppInstallation)
+        .filter(
+            models.GitHubAppInstallation.installation_id == installation_id,
+            models.GitHubAppInstallation.status == "active"
+        )
+        .first()
+    )
+
+    if not app_installation:
+        raise ValueError("Active GitHub App installation not found")
+
+    # Find the repository linked to this installation.
+    repository = (
+        db.query(models.Repository)
+        .filter(
+            models.Repository.organization_id == app_installation.organization_id,
+            models.Repository.provider == "github",
+            models.Repository.full_name == full_name,
+            models.Repository.github_app_installation_id == app_installation.id
+        )
+        .first()
+    )
+
+    if not repository:
+        raise ValueError(
+            f"Repository {full_name} is not linked to this installation"
+        )
+
+    if repository.status != "active":
+        return {
+            "event": event_type,
+            "repository": full_name,
+            "message": "Inactive repository scan ignored"
+        }
+
+    # Create the scan job.
+    new_scan = models.ScanJob(
+        repository_id=repository.id,
+        triggered_by_user_id=None,
+        scan_type="full",
+        status="pending",
+        commit_sha=commit_sha,
+        trigger_event=event_type
+    )
+
+    db.add(new_scan)
+    db.commit()
+    db.refresh(new_scan)
+
+    # Schedule the existing dual-authentication scan workflow.
+    background_tasks.add_task(
+        run_scan_task,
+        new_scan.id,
+        repository.id
+    )
+
+    return {
+        "event": event_type,
+        "repository": full_name,
+        "scan_job_id": new_scan.id,
+        "commit_sha": commit_sha,
+        "status": "pending",
+        "message": "GitHub App scan scheduled successfully"
+    }
+
+def process_github_installation_lifecycle(
+    payload: dict,
+    action: str,
+    db: Session
+):
+    """Update the status of an existing GitHub App installation."""
+
+    installation = payload.get("installation", {})
+    installation_id = installation.get("id")
+
+    if not installation_id:
+        raise ValueError("Missing GitHub installation ID")
+
+    app_installation = (
+        db.query(models.GitHubAppInstallation)
+        .filter(
+            models.GitHubAppInstallation.installation_id == installation_id
+        )
+        .first()
+    )
+
+    if not app_installation:
+        raise ValueError(
+            "GitHub App installation was not found in PIPEGUARD"
+        )
+
+    if action == "suspend":
+        app_installation.status = "suspended"
+        app_installation.suspended_at = datetime.now(timezone.utc)
+
+    elif action == "unsuspend":
+        app_installation.status = "active"
+        app_installation.suspended_at = None
+
+    elif action == "deleted":
+        app_installation.status = "deleted"
+        app_installation.suspended_at = None
+
+    else:
+        raise ValueError(
+            f"Unsupported installation lifecycle action: {action}"
+        )
+
+    db.commit()
+
+    return {
+        "installation_id": installation_id,
+        "action": action,
+        "status": app_installation.status
+    }
+
+
+@app.post("/github/webhook", status_code=202, tags=["GitHub Webhooks"])
+async def github_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    x_github_delivery: str | None = Header(
+        default=None,
+        alias="X-GitHub-Delivery"
+    ),
+    x_github_event: str | None = Header(
+        default=None,
+        alias="X-GitHub-Event"
+    ),
+    x_hub_signature_256: str | None = Header(
+        default=None,
+        alias="X-Hub-Signature-256"
+    )
+):
+    """
+    Receive GitHub webhook events, verify their signatures,
+    and record deliveries without processing duplicates.
+    """
+
+    # 1. Validate required GitHub headers.
+    if not x_github_delivery or not x_github_event:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing GitHub delivery headers"
+        )
+
+    if not x_hub_signature_256:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing GitHub webhook signature"
+        )
+
+    # 2. Read the raw request body.
+    payload = await request.body()
+
+    # 3. Verify the HMAC signature.
+    try:
+        signature_valid = verify_github_webhook_signature(
+            payload,
+            x_hub_signature_256
+        )
+    except RuntimeError:
+        raise HTTPException(
+            status_code=503,
+            detail="GitHub webhook secret is not configured"
+        )
+
+    if not signature_valid:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid GitHub webhook signature"
+        )
+
+    # 4. Parse the authenticated JSON payload.
+    try:
+        webhook_data = json.loads(payload)
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid webhook JSON payload"
+        )
+
+    if not isinstance(webhook_data, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Webhook payload must be a JSON object"
+        )
+
+    action = webhook_data.get("action")
+
+
+    # 5. Insert the delivery or retrieve an existing delivery.
+    statement = (
+        pg_insert(models.GitHubWebhookDelivery)
+        .values(
+            delivery_id=x_github_delivery,
+            event_name=x_github_event,
+            action=action,
+            status="received"
+        )
+        .on_conflict_do_nothing(
+            index_elements=["delivery_id"]
+        )
+        .returning(models.GitHubWebhookDelivery.id)
+    )
+
+    try:
+        result = db.execute(statement)
+        inserted_id = result.scalar_one_or_none()
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to record GitHub webhook delivery"
+        )
+
+    # 6. Retrieve the delivery, including previously received deliveries.
+    delivery = (
+        db.query(models.GitHubWebhookDelivery)
+        .filter(
+            models.GitHubWebhookDelivery.delivery_id == x_github_delivery
+        )
+        .first()
+    )
+
+    if not delivery:
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to retrieve GitHub webhook delivery"
+        )
+
+    # 7. Skip deliveries that have already completed.
+    if delivery.status == "processed":
+        return {
+            "message": "Webhook delivery already processed",
+            "delivery_id": x_github_delivery,
+            "duplicate": True
+        }
+
+    # Avoid processing the same delivery concurrently.
+    if delivery.status == "processing":
+        return {
+            "message": "Webhook delivery is already being processed",
+            "delivery_id": x_github_delivery,
+            "duplicate": True
+        }
+
+    # 8. Mark the delivery as processing.
+    delivery.status = "processing"
+
+    try:
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update webhook delivery status"
+        )
+
+    # 9. Process the supported GitHub event.
+    try:
+        processing_result = None
+
+        if x_github_event == "installation":
+
+            if action == "created":
+                processing_result = await process_github_installation_created(
+                    webhook_data,
+                    db
+                )
+
+            elif action in ["suspend", "unsuspend", "deleted"]:
+                processing_result = process_github_installation_lifecycle(
+                    webhook_data,
+                    action,
+                    db
+                )
+        elif x_github_event == "repository":
+            processing_result = process_github_repository_event(
+                webhook_data,
+                action,
+                db
+            )
+
+        elif x_github_event in ["push", "pull_request"]:
+            processing_result = process_github_scan_event(
+                webhook_data,
+                x_github_event,
+                db,
+                background_tasks
+            )
+        # Other events are currently recorded but not processed.
+        delivery = (
+            db.query(models.GitHubWebhookDelivery)
+            .filter(
+                models.GitHubWebhookDelivery.delivery_id
+                == x_github_delivery
+            )
+            .first()
+        )
+
+        delivery.status = "processed"
+        delivery.processed_at = datetime.now(timezone.utc)
+        delivery.error_message = None
+
+        db.commit()
+
+    except Exception as exc:
+        db.rollback()
+
+        # Mark the delivery as failed so a GitHub redelivery can retry it.
+        delivery = (
+            db.query(models.GitHubWebhookDelivery)
+            .filter(
+                models.GitHubWebhookDelivery.delivery_id
+                == x_github_delivery
+            )
+            .first()
+        )
+
+        if delivery:
+            delivery.status = "failed"
+            delivery.error_message = str(exc)[:1000]
+
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="GitHub webhook event processing failed"
+        )
+
+    # 10. Return the processing result.
+    return {
+        "message": "GitHub webhook processed successfully",
+        "delivery_id": x_github_delivery,
+        "event": x_github_event,
+        "action": action,
+        "duplicate": inserted_id is None,
+        "processing_result": processing_result
     }

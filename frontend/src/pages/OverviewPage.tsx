@@ -23,14 +23,14 @@ import {
 
 import {
   dashboardService,
-  type Organization,
   type Repository,
   type Scan,
   type Vulnerability,
 } from "../services/dashboard";
 
+import { useOrganization } from "../contexts/OrganizationContext";
+import { Link } from "react-router-dom";
 type DashboardData = {
-  organizations: Organization[];
   repositories: Repository[];
   scans: Scan[];
   vulnerabilities: Vulnerability[];
@@ -100,6 +100,12 @@ function StatusLabel({ status }: { status: string | null }) {
 }
 
 export default function OverviewPage() {
+  const {
+    selectedOrganization,
+    selectedOrganizationId,
+    loading: organizationLoading,
+  } = useOrganization();
+
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -108,29 +114,29 @@ export default function OverviewPage() {
     let active = true;
 
     async function loadDashboard() {
+      if (organizationLoading) return;
+
+      if (selectedOrganizationId === null) {
+        setData({
+          repositories: [],
+          scans: [],
+          vulnerabilities: [],
+        });
+        setLoading(false);
+        setError("");
+        return;
+      }
+
       try {
         setLoading(true);
         setError("");
+        setData(null);
 
-        const organizations = await dashboardService.getOrganizations();
-
-        if (organizations.length === 0) {
-          if (active) {
-            setData({
-              organizations: [],
-              repositories: [],
-              scans: [],
-              vulnerabilities: [],
-            });
-          }
-          return;
-        }
-
-        // Use the first organization available to the logged-in user.
-        const organization = organizations[0];
-
+        // Fetch repositories only for the selected organization.
         const allRepositories =
-          await dashboardService.getRepositories(organization.id);
+          await dashboardService.getRepositories(selectedOrganizationId);
+
+        if (!active) return;
 
         // Exclude placeholder records created during API testing.
         const repositories = allRepositories.filter(
@@ -139,11 +145,14 @@ export default function OverviewPage() {
             repository.full_name.toLowerCase() !== "string"
         );
 
+        // Fetch scans only for the selected organization's repositories.
         const scanResults = await Promise.all(
           repositories.map((repository) =>
             dashboardService.getScans(repository.id)
           )
         );
+
+        if (!active) return;
 
         const scans = scanResults.flat();
 
@@ -160,23 +169,22 @@ export default function OverviewPage() {
           })
           .filter((scan): scan is Scan => scan !== undefined);
 
-        // Fetch findings only from those latest completed scans.
+        // Fetch findings only from the latest completed scans.
         const vulnerabilityResults = await Promise.all(
           latestCompletedScans.map((scan) =>
             dashboardService.getVulnerabilities(scan.id)
           )
         );
 
+        if (!active) return;
+
         const vulnerabilities = vulnerabilityResults.flat();
 
-        if (active) {
-          setData({
-            organizations,
-            repositories,
-            scans,
-            vulnerabilities,
-          });
-        }
+        setData({
+          repositories,
+          scans,
+          vulnerabilities,
+        });
       } catch (err) {
         if (active) {
           setError(
@@ -197,7 +205,7 @@ export default function OverviewPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [selectedOrganizationId, organizationLoading]);
 
   const statistics = useMemo(() => {
     const vulnerabilities = data?.vulnerabilities ?? [];
@@ -250,8 +258,8 @@ export default function OverviewPage() {
   }));
 
   const recentScans = [...(data?.scans ?? [])]
-  .sort((a, b) => b.id - a.id)
-  .slice(0, 6);
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 6);
 
   const repositoriesByRisk = [...(data?.repositories ?? [])]
     .sort(
@@ -263,7 +271,8 @@ export default function OverviewPage() {
     )
     .slice(0, 5);
 
-  if (loading) {
+  // Wait for the shared organization context.
+  if (organizationLoading || loading) {
     return (
       <div className="flex min-h-96 items-center justify-center">
         <div className="text-center">
@@ -299,19 +308,23 @@ export default function OverviewPage() {
     );
   }
 
-  if (!data || data.organizations.length === 0) {
+  if (selectedOrganizationId === null || !selectedOrganization) {
     return (
       <div className="rounded-xl border border-border bg-surface p-8 text-center">
         <FolderGit2 size={32} className="mx-auto text-muted" />
+
         <h2 className="mt-3 text-lg font-semibold">
           No organization found
         </h2>
+
         <p className="mt-2 text-sm text-secondary">
           Create an organization before adding repositories and running scans.
         </p>
       </div>
     );
   }
+
+  if (!data) return null;
 
   return (
     <div className="space-y-8">
@@ -332,7 +345,7 @@ export default function OverviewPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-surface px-3 py-2 text-sm text-secondary">
-          {data.organizations[0].name}
+          {selectedOrganization.name}
         </div>
       </div>
 
@@ -377,6 +390,7 @@ export default function OverviewPage() {
             <h2 className="font-semibold text-primary">
               Vulnerability distribution
             </h2>
+
             <p className="mt-1 text-xs text-secondary">
               Open findings grouped by severity
             </p>
@@ -424,6 +438,7 @@ export default function OverviewPage() {
                         className="h-2.5 w-2.5 rounded-full"
                         style={{ backgroundColor: item.color }}
                       />
+
                       <span className="text-secondary">{item.name}</span>
                     </div>
 
@@ -514,6 +529,7 @@ export default function OverviewPage() {
             <h2 className="font-semibold text-primary">
               Repository risk profile
             </h2>
+
             <p className="mt-1 text-xs text-secondary">
               Based on asset criticality and exposure scores
             </p>
@@ -541,6 +557,7 @@ export default function OverviewPage() {
                       <p className="text-sm font-medium text-primary">
                         {repository.full_name}
                       </p>
+
                       <p className="text-xs text-muted">
                         Criticality: {repository.asset_criticality_score}
                         {" · "}
@@ -575,19 +592,20 @@ export default function OverviewPage() {
             <h2 className="font-semibold text-primary">
               Recent scan activity
             </h2>
+
             <p className="mt-1 text-xs text-secondary">
-              Latest scan records across your repositories
+              Latest scan records across this organization's repositories
             </p>
           </div>
 
-          <button
-            onClick={() => {
-              window.location.href = "/scans";
-            }}
+          <Link
+            to="/scans"
             className="flex items-center gap-2 text-sm font-medium text-accent hover:underline"
           >
             View scans <ArrowRight size={16} />
-          </button>
+          </Link>
+
+
         </div>
 
         {recentScans.length === 0 ? (

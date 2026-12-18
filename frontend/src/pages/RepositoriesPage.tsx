@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -20,17 +20,21 @@ import {
 
 import {
   dashboardService,
-  type Organization,
   type Repository,
   type GitHubConnection,
   type GitHubRepository,
 } from "../services/dashboard";
 
+import { useOrganization } from "../contexts/OrganizationContext";
+
 type VisibilityFilter = "all" | "public" | "private";
 
 export default function RepositoriesPage() {
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
-  const [organizationId, setOrganizationId] = useState<number | null>(null);
+  const {
+    selectedOrganization,
+    selectedOrganizationId,
+    loading: organizationLoading,
+  } = useOrganization();
 
   const [connections, setConnections] = useState<GitHubConnection[]>([]);
   const [connectionId, setConnectionId] = useState<number | null>(null);
@@ -49,72 +53,91 @@ export default function RepositoriesPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const loadRepositories = useCallback(async () => {
-    const orgs = await dashboardService.getOrganizations();
-    setOrganizations(orgs);
+  // Prevent older requests from overwriting results for a newer organization.
+  const loadRequestId = useRef(0);
 
-    if (orgs.length === 0) {
-      setOrganizationId(null);
+  // Load repositories for the currently selected organization.
+
+const loadRepositories = useCallback(
+  async (
+    targetOrganizationId: number | null,
+    isRefresh = false
+  ) => {
+    const requestId = ++loadRequestId.current;
+
+    if (targetOrganizationId === null) {
       setRepositories([]);
       setConnections([]);
       setGithubRepositories([]);
-      return;
-    }
-
-    const selectedOrganization = orgs[0];
-    setOrganizationId(selectedOrganization.id);
-
-    const [repoList, connectionList] = await Promise.all([
-      dashboardService.getRepositories(selectedOrganization.id),
-      dashboardService.getGitHubConnections(),
-    ]);
-
-    setRepositories(repoList);
-    setConnections(connectionList);
-
-    if (connectionList.length === 0) {
       setConnectionId(null);
-      setGithubRepositories([]);
+      setLoading(false);
+      setRefreshing(false);
       return;
     }
 
-    const selectedConnection = connectionList[0];
-    setConnectionId(selectedConnection.id);
-
-    const githubRepoList =
-      await dashboardService.getGitHubRepositories(selectedConnection.id);
-
-    setGithubRepositories(githubRepoList);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-
-    async function initialize() {
-      try {
+    try {
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
         setLoading(true);
-        setError("");
-        await loadRepositories();
-      } catch {
-        if (active) {
-          setError(
-            "Unable to load repositories. Check your login session and backend connection."
-          );
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
+      }
+
+      setError("");
+
+      const [repoList, connectionList] = await Promise.all([
+        dashboardService.getRepositories(targetOrganizationId),
+        dashboardService.getGitHubConnections(),
+      ]);
+
+      if (requestId !== loadRequestId.current) return;
+
+      setRepositories(repoList);
+      setConnections(connectionList);
+
+      if (connectionList.length === 0) {
+        setConnectionId(null);
+        setGithubRepositories([]);
+        return;
+      }
+
+      const selectedConnection = connectionList[0];
+
+      setConnectionId(selectedConnection.id);
+
+      const githubRepoList =
+        await dashboardService.getGitHubRepositories(selectedConnection.id);
+
+      if (requestId !== loadRequestId.current) return;
+
+      setGithubRepositories(githubRepoList);
+    } catch {
+      if (requestId === loadRequestId.current) {
+        setError(
+          "Unable to load repositories. Check your login session and backend connection."
+        );
+      }
+    } finally {
+      if (requestId === loadRequestId.current) {
+        setLoading(false);
+        setRefreshing(false);
       }
     }
+  },
+  []
+);
 
-    initialize();
+// Reload repository data whenever the sidebar organization changes.
+useEffect(() => {
+  if (organizationLoading) return;
 
-    return () => {
-      active = false;
-    };
-  }, [loadRepositories]);
+  loadRepositories(selectedOrganizationId);
 
+  return () => {
+    loadRequestId.current++;
+  };
+}, [organizationLoading, selectedOrganizationId, loadRepositories]);
+
+  // Identify repositories that have already been imported.
   const importedNames = useMemo(
     () =>
       new Set(
@@ -125,6 +148,7 @@ export default function RepositoriesPage() {
     [repositories]
   );
 
+  // Filter GitHub repositories by search and visibility.
   const filteredGitHubRepositories = useMemo(() => {
     return githubRepositories.filter((repository) => {
       const matchesSearch =
@@ -140,6 +164,7 @@ export default function RepositoriesPage() {
     });
   }, [githubRepositories, search, visibility]);
 
+  // Filter imported repositories by search.
   const filteredImportedRepositories = useMemo(() => {
     return repositories.filter((repository) => {
       const matchesSearch =
@@ -150,59 +175,67 @@ export default function RepositoriesPage() {
     });
   }, [repositories, search]);
 
+  // Refresh repository information.
   async function handleRefresh() {
     try {
       setRefreshing(true);
       setError("");
       setSuccess("");
-      await loadRepositories();
-    } catch {
-      setError("Could not refresh repository information.");
+
+      await loadRepositories(selectedOrganizationId, true);
     } finally {
       setRefreshing(false);
     }
   }
 
-  async function handleImport(repository: GitHubRepository) {
-    if (!organizationId || !connectionId) {
-      setError("Organization or GitHub connection is unavailable.");
-      return;
-    }
+  // Import a GitHub repository into the selected organization.
 
-    try {
-      setImportingId(repository.github_repo_id);
-      setError("");
-      setSuccess("");
+async function handleImport(repository: GitHubRepository) {
+  const targetOrganizationId = selectedOrganizationId;
+  const targetRequestId = loadRequestId.current;
 
-      const result = await dashboardService.importGitHubRepository(
-        organizationId,
-        connectionId,
-        repository.github_repo_id
-      );
+  if (targetOrganizationId === null || connectionId === null) {
+    setError("Organization or GitHub connection is unavailable.");
+    return;
+  }
 
-      setSuccess(`${result.full_name} imported successfully.`);
+  try {
+    setImportingId(repository.github_repo_id);
+    setError("");
+    setSuccess("");
 
-      const updatedRepositories =
-        await dashboardService.getRepositories(organizationId);
+    const result = await dashboardService.importGitHubRepository(
+      targetOrganizationId,
+      connectionId,
+      repository.github_repo_id
+    );
 
-      setRepositories(updatedRepositories);
-      setActiveTab("imported");
-    } catch (err: unknown) {
-      const message =
-        typeof err === "object" &&
-        err !== null &&
-        "response" in err
-          ? String(
-              (err as { response?: { data?: { detail?: string } } })
-                .response?.data?.detail ?? "Repository import failed."
-            )
-          : "Repository import failed. Please try again.";
+    const updatedRepositories =
+      await dashboardService.getRepositories(targetOrganizationId);
 
-      setError(message);
-    } finally {
+    // Ignore responses belonging to an organization that is no longer selected.
+    if (targetRequestId !== loadRequestId.current) return;
+
+    setRepositories(updatedRepositories);
+    setSuccess(`${result.full_name} imported successfully.`);
+    setActiveTab("imported");
+  } catch (err: unknown) {
+    if (targetRequestId !== loadRequestId.current) return;
+
+    const message =
+      err instanceof Error
+        ? err.message
+        : "Repository import failed. Please try again.";
+
+    setError(message);
+
+  } finally {
+    if (targetRequestId === loadRequestId.current) {
       setImportingId(null);
     }
   }
+ }
+
 
   const publicCount = githubRepositories.filter(
     (repository) => !repository.private
@@ -212,6 +245,24 @@ export default function RepositoriesPage() {
     (repository) => repository.private
   ).length;
 
+  // Organization context is still loading.
+  if (organizationLoading) {
+    return (
+      <div className="flex min-h-96 items-center justify-center">
+        <div className="text-center">
+          <LoaderCircle
+            className="mx-auto animate-spin text-accent"
+            size={30}
+          />
+          <p className="mt-3 text-sm text-secondary">
+            Loading organization workspace...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Repository data is loading.
   if (loading) {
     return (
       <div className="flex min-h-96 items-center justify-center">
@@ -228,27 +279,8 @@ export default function RepositoriesPage() {
     );
   }
 
-  if (error && organizations.length === 0) {
-    return (
-      <div className="rounded-xl border border-red-200 bg-red-50 p-6">
-        <div className="flex items-center gap-2 font-semibold text-red-800">
-          <AlertCircle size={20} />
-          Repository workspace unavailable
-        </div>
-
-        <p className="mt-2 text-sm text-red-700">{error}</p>
-
-        <button
-          onClick={handleRefresh}
-          className="mt-4 rounded-lg bg-accent px-4 py-2 text-sm text-white"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-
-  if (organizations.length === 0) {
+  // No organization is selected.
+  if (selectedOrganizationId === null) {
     return (
       <div className="rounded-xl border border-border bg-surface p-8 text-center">
         <FolderGit2 size={34} className="mx-auto text-muted" />
@@ -409,7 +441,7 @@ export default function RepositoriesPage() {
             </div>
 
             <div className="rounded-lg border border-border bg-subtle px-3 py-2 text-xs text-secondary">
-              {organizations[0].name}
+              {selectedOrganization?.name || "No organization selected"}
             </div>
           </div>
 
@@ -535,7 +567,9 @@ export default function RepositoriesPage() {
 
                           <span>
                             Updated{" "}
-                            {new Date(repository.updated_at).toLocaleDateString()}
+                            {new Date(
+                              repository.updated_at
+                            ).toLocaleDateString()}
                           </span>
 
                           <span>

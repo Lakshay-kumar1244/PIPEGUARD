@@ -1,5 +1,5 @@
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
-
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator
+from datetime import datetime
 
 class UserCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
@@ -16,7 +16,7 @@ class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 class UserLogin(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=1, max_length=128)    
+    password: str = Field(min_length=1, max_length=128)
 
 
 
@@ -76,7 +76,7 @@ class ScanJobCreate(BaseModel):
 class ScanJobResponse(BaseModel):
     id: int
     repository_id: int
-    triggered_by_user_id: int
+    triggered_by_user_id: int | None = None
     scan_type: str
     status: str
     pipeline_status: str | None = None
@@ -114,3 +114,91 @@ class VulnerabilityResponse(BaseModel):
     status: str
 
     model_config = ConfigDict(from_attributes=True)
+
+POLICY_SEVERITIES = {"critical", "high", "medium", "low"}
+POLICY_ACTIONS = {"block", "warn", "allow"}
+
+
+def validate_policy_rules(rules: dict[str, str]) -> dict[str, str]:
+    if set(rules.keys()) != POLICY_SEVERITIES:
+        raise ValueError(
+            "Policy must contain exactly these severity levels: "
+            "critical, high, medium, low."
+        )
+
+    for severity, action in rules.items():
+        if action not in POLICY_ACTIONS:
+            raise ValueError(
+                f"Invalid action '{action}' for severity '{severity}'. "
+                "Allowed actions: block, warn, allow."
+            )
+
+    return rules
+
+
+class PolicyCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    description: str | None = None
+
+    rules: dict[str, str] = Field(
+        default_factory=lambda: {
+            "critical": "block",
+            "high": "block",
+            "medium": "warn",
+            "low": "allow"
+        }
+    )
+
+    is_active: bool = True
+
+    @field_validator("rules")
+    @classmethod
+    def validate_rules(cls, value):
+        return validate_policy_rules(value)
+
+
+class PolicyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=100)
+    description: str | None = None
+    rules: dict[str, str] | None = None
+    is_active: bool | None = None
+
+    @field_validator("rules")
+    @classmethod
+    def validate_rules(cls, value):
+        if value is None:
+            return value
+
+        return validate_policy_rules(value)
+class PolicyResponse(BaseModel):
+    id: int
+    organization_id: int
+    name: str
+    description: str | None
+    rules: dict[str, str]
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CICDTokenCreate(BaseModel):
+    name: str = Field(
+        min_length=2,
+        max_length=100
+    )
+
+
+class CICDTokenResponse(BaseModel):
+    id: int
+    organization_id: int
+    name: str
+    is_active: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class CICDTokenCreatedResponse(CICDTokenResponse):
+    token: str

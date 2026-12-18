@@ -5,7 +5,6 @@ import { useNavigate, NavLink, Outlet } from "react-router-dom";
 import {
   Activity,
   Bell,
-  ChevronDown,
   CircleHelp,
   FileBarChart,
   FolderGit2,
@@ -20,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { authService, type AuthUser } from "../services/auth";
+import { useOrganization } from "../contexts/OrganizationContext";
 
 const navigation = [
   {
@@ -53,6 +53,15 @@ export default function MainLayout() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // Shared organization context
+  const {
+    organizations,
+    selectedOrganizationId,
+    loading: organizationLoading,
+    selectOrganization,
+  } = useOrganization();
+
+  // Load authenticated user
   useEffect(() => {
     let active = true;
 
@@ -82,11 +91,24 @@ export default function MainLayout() {
     };
   }, [navigate]);
 
+  // Handle organization selection
+  function handleOrganizationChange(
+    event: React.ChangeEvent<HTMLSelectElement>
+  ) {
+    const organizationId = Number(event.target.value);
+
+    if (organizationId) {
+      selectOrganization(organizationId);
+    }
+  }
+
+  // Logout
   function handleLogout() {
     authService.logout();
     navigate("/login", { replace: true });
   }
 
+  // User initials
   const initials = user?.full_name
     ? user.full_name
         .trim()
@@ -103,6 +125,7 @@ export default function MainLayout() {
       {/* Sidebar */}
       <aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface md:sticky md:top-0 md:h-screen md:w-64 md:border-b-0 md:border-r">
 
+        {/* Logo */}
         <div className="flex h-16 items-center gap-3 border-b border-border px-5">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-white">
             <Terminal size={20} />
@@ -118,21 +141,40 @@ export default function MainLayout() {
           </div>
         </div>
 
-        <button
-          type="button"
-          className="mx-3 mt-5 flex items-center justify-between rounded-lg border border-border bg-background p-3 text-left transition hover:bg-subtle"
-        >
-          <div>
-            <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
-              Current workspace
-            </p>
-            <p className="mt-1 text-sm font-semibold">
-              Security Team
-            </p>
-          </div>
-          <ChevronDown size={16} className="text-secondary" />
-        </button>
+        {/* Organization Selector */}
+        <div className="mx-3 mt-5 rounded-lg border border-border bg-background p-3">
+          <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
+            Current workspace
+          </p>
 
+          <select
+            value={
+              selectedOrganizationId !== null
+                ? String(selectedOrganizationId)
+                : ""
+            }
+            onChange={handleOrganizationChange}
+            disabled={organizationLoading || organizations.length === 0}
+            className="mt-2 w-full bg-transparent text-sm font-semibold text-primary outline-none disabled:cursor-not-allowed"
+          >
+            {organizationLoading ? (
+              <option value="">Loading organizations...</option>
+            ) : organizations.length === 0 ? (
+              <option value="">No organizations found</option>
+            ) : (
+              organizations.map((organization) => (
+                <option
+                  key={organization.id}
+                  value={String(organization.id)}
+                >
+                  {organization.name}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        {/* Navigation */}
         <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-6">
           {navigation.map((group) => (
             <div key={group.label}>
@@ -166,6 +208,7 @@ export default function MainLayout() {
           ))}
         </nav>
 
+        {/* Bottom Navigation */}
         <div className="border-t border-border p-3">
           <NavLink
             to="/settings"
@@ -181,19 +224,26 @@ export default function MainLayout() {
             Workspace Settings
           </NavLink>
 
-          <button
-            type="button"
-            className="mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-secondary transition hover:bg-subtle hover:text-primary"
+          <NavLink
+            to="/help"
+            className={({ isActive }) =>
+              `mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition ${
+                isActive
+                  ? "bg-accent-subtle text-accent"
+                  : "text-secondary hover:bg-subtle hover:text-primary"
+              }`
+            }
           >
             <CircleHelp size={18} />
             Help & Support
-          </button>
+          </NavLink>
         </div>
       </aside>
 
-      {/* Main content */}
+      {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
 
+        {/* Header */}
         <header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-border bg-surface/95 px-5 backdrop-blur md:px-8">
 
           <div>
@@ -242,6 +292,7 @@ export default function MainLayout() {
           </div>
         </header>
 
+        {/* Page Content */}
         <main className="flex-1 p-5 md:p-8">
           <Outlet />
         </main>

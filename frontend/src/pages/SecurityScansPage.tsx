@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -15,27 +15,18 @@ import {
 
 import {
   dashboardService,
-  type Organization,
   type Repository,
   type Scan,
 } from "../services/dashboard";
 
-function getErrorMessage(error: unknown): string {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "response" in error
-  ) {
-    const response = (
-      error as {
-        response?: { data?: { detail?: string } };
-      }
-    ).response;
+import { useOrganization } from "../contexts/OrganizationContext";
 
-    return response?.data?.detail || "The request could not be completed.";
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
   }
 
-  return "Unable to connect to the backend.";
+  return "Unable to complete the request. Please try again.";
 }
 
 function ExecutionBadge({ status }: { status: string }) {
@@ -102,7 +93,12 @@ function PipelineBadge({ status }: { status: string | null }) {
 }
 
 export default function SecurityScansPage() {
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const {
+    selectedOrganizationId,
+    selectedOrganization,
+    loading: organizationLoading,
+  } = useOrganization();
+
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [selectedRepositoryId, setSelectedRepositoryId] =
     useState<number | "">("");
@@ -115,87 +111,149 @@ export default function SecurityScansPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const loadWorkspace = useCallback(async () => {
-    const orgs = await dashboardService.getOrganizations();
-    setOrganizations(orgs);
+  // Prevent old organization requests from updating the current workspace.
+  const loadRequestId = useRef(0);
 
-    if (orgs.length === 0) {
-      setRepositories([]);
-      setScans([]);
-      setSelectedRepositoryId("");
-      return;
-    }
+  // Load repositories and scans for the selected organization.
+  const loadWorkspace = useCallback(
+    async (organizationId: number | null) => {
+      const requestId = ++loadRequestId.current;
 
-    const repoList = await dashboardService.getRepositories(orgs[0].id);
-    setRepositories(repoList);
-
-    if (repoList.length === 0) {
-      setScans([]);
-      setSelectedRepositoryId("");
-      return;
-    }
-
-    setSelectedRepositoryId((current) => {
-      if (current && repoList.some((repo) => repo.id === current)) {
-        return current;
+      if (organizationId === null) {
+        setRepositories([]);
+        setScans([]);
+        setSelectedRepositoryId("");
+        setLoading(false);
+        return;
       }
 
-      return repoList[0].id;
-    });
-
-    const scanGroups = await Promise.all(
-      repoList.map((repository) =>
-        dashboardService.getScans(repository.id)
-      )
-    );
-
-    const allScans = scanGroups
-      .flat()
-      .sort((a, b) => b.id - a.id);
-
-    setScans(allScans);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-
-    async function initialize() {
       try {
         setLoading(true);
         setError("");
-        await loadWorkspace();
+
+        // Clear old organization's data while loading the new workspace.
+        setRepositories([]);
+        setScans([]);
+        setSelectedRepositoryId("");
+
+        const repoList =
+          await dashboardService.getRepositories(organizationId);
+
+        if (requestId !== loadRequestId.current) return;
+
+        setRepositories(repoList);
+
+        if (repoList.length === 0) {
+          setScans([]);
+          setSelectedRepositoryId("");
+          return;
+        }
+
+        setSelectedRepositoryId(repoList[0].id);
+
+        const scanGroups = await Promise.all(
+          repoList.map((repository) =>
+            dashboardService.getScans(repository.id)
+          )
+        );
+
+        if (requestId !== loadRequestId.current) return;
+
+        const allScans = scanGroups
+          .flat()
+          .sort((a, b) => b.id - a.id);
+
+        setScans(allScans);
       } catch (err) {
-        if (active) {
+        if (requestId === loadRequestId.current) {
           setError(getErrorMessage(err));
+          setRepositories([]);
+          setScans([]);
+          setSelectedRepositoryId("");
         }
       } finally {
-        if (active) {
+        if (requestId === loadRequestId.current) {
           setLoading(false);
         }
       }
-    }
+    },
+    []
+  );
 
-    initialize();
+  // Reload the workspace whenever the sidebar organization changes.
+  useEffect(() => {
+    if (organizationLoading) return;
+
+    loadWorkspace(selectedOrganizationId);
 
     return () => {
-      active = false;
+      loadRequestId.current++;
     };
-  }, [loadWorkspace]);
+  }, [
+    organizationLoading,
+    selectedOrganizationId,
+    loadWorkspace,
+  ]);
 
+  // Automatically refresh scan statuses while scans are active.
+  useEffect(() => {
+    const hasActiveScans = scans.some((scan) =>
+      ["pending", "queued", "running"].includes(
+        scan.status.toLowerCase()
+      )
+    );
+
+    if (!hasActiveScans || repositories.length === 0) {
+      return;
+    }
+
+    const organizationRequestId = loadRequestId.current;
+
+    const intervalId = window.setInterval(async () => {
+      try {
+        const scanGroups = await Promise.all(
+          repositories.map((repository) =>
+            dashboardService.getScans(repository.id)
+          )
+        );
+
+        // Ignore responses belonging to an older workspace.
+        if (organizationRequestId !== loadRequestId.current) {
+          return;
+        }
+
+        const updatedScans = scanGroups
+          .flat()
+          .sort((a, b) => b.id - a.id);
+
+        setScans(updatedScans);
+      } catch (err) {
+        console.error("Failed to refresh scan statuses:", err);
+      }
+    }, 5000);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [scans, repositories]);
+
+  // Refresh the currently selected organization's data.
   async function handleRefresh() {
     try {
       setRefreshing(true);
       setError("");
-      await loadWorkspace();
-    } catch (err) {
-      setError(getErrorMessage(err));
+
+      await loadWorkspace(selectedOrganizationId);
     } finally {
       setRefreshing(false);
     }
   }
 
+  // Create and execute a full security scan.
   async function handleStartScan() {
-    if (!selectedRepositoryId) {
+    const repositoryId = selectedRepositoryId;
+
+    if (repositoryId === "") {
       setError("Please select a repository first.");
       return;
     }
@@ -206,17 +264,15 @@ export default function SecurityScansPage() {
       setSuccess("");
 
       const createdScan = await dashboardService.createScan(
-        selectedRepositoryId,
+        repositoryId,
         "full"
       );
 
-      setSuccess(
-        `Scan #${createdScan.id} created. Starting security scanning...`
-      );
+      let executionErrorMessage = "";
 
       try {
         await dashboardService.executeScan(
-          selectedRepositoryId,
+          repositoryId,
           createdScan.id
         );
 
@@ -224,14 +280,19 @@ export default function SecurityScansPage() {
           `Scan #${createdScan.id} has been queued successfully.`
         );
       } catch (executionError) {
-        setError(
+        executionErrorMessage =
           `Scan #${createdScan.id} was created but execution could not be scheduled: ${getErrorMessage(
             executionError
-          )}`
-        );
+          )}`;
       }
 
-      await loadWorkspace();
+      await loadWorkspace(selectedOrganizationId);
+
+      // Preserve the execution error after refreshing workspace data.
+      if (executionErrorMessage) {
+        setSuccess("");
+        setError(executionErrorMessage);
+      }
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -255,6 +316,24 @@ export default function SecurityScansPage() {
     (scan) => scan.status.toLowerCase() === "failed"
   ).length;
 
+  // Organization context loading.
+  if (organizationLoading) {
+    return (
+      <div className="flex min-h-96 items-center justify-center">
+        <div className="text-center">
+          <LoaderCircle
+            size={30}
+            className="mx-auto animate-spin text-accent"
+          />
+          <p className="mt-3 text-sm text-secondary">
+            Loading organization workspace...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Repository and scan data loading.
   if (loading) {
     return (
       <div className="flex min-h-96 items-center justify-center">
@@ -271,13 +350,16 @@ export default function SecurityScansPage() {
     );
   }
 
-  if (organizations.length === 0) {
+  // No organization selected.
+  if (selectedOrganizationId === null) {
     return (
       <div className="rounded-xl border border-border bg-surface p-8 text-center">
         <AlertCircle size={30} className="mx-auto text-muted" />
+
         <h2 className="mt-3 font-semibold text-primary">
           No organization found
         </h2>
+
         <p className="mt-2 text-sm text-secondary">
           Create an organization before running security scans.
         </p>
@@ -300,6 +382,10 @@ export default function SecurityScansPage() {
 
           <p className="mt-1 text-sm text-secondary">
             Run vulnerability scans and monitor pipeline security results.
+          </p>
+
+          <p className="mt-2 text-xs font-medium text-accent">
+            Organization: {selectedOrganization?.name || "Selected workspace"}
           </p>
         </div>
 
@@ -347,8 +433,13 @@ export default function SecurityScansPage() {
       {error && (
         <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
           <AlertCircle size={18} className="mt-0.5 shrink-0" />
+
           <span className="flex-1">{error}</span>
-          <button onClick={() => setError("")} aria-label="Dismiss error">
+
+          <button
+            onClick={() => setError("")}
+            aria-label="Dismiss error"
+          >
             <XCircle size={16} />
           </button>
         </div>
@@ -357,6 +448,7 @@ export default function SecurityScansPage() {
       {success && (
         <div className="flex items-start gap-2 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">
           <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+
           <span className="flex-1">{success}</span>
         </div>
       )}
@@ -372,6 +464,7 @@ export default function SecurityScansPage() {
             <h2 className="font-semibold text-primary">
               Start a security scan
             </h2>
+
             <p className="mt-1 text-sm text-secondary">
               Select an imported repository to run the complete security scan.
             </p>
@@ -381,8 +474,8 @@ export default function SecurityScansPage() {
         {repositories.length === 0 ? (
           <div className="mt-5 rounded-lg border border-border bg-background p-4">
             <p className="text-sm text-secondary">
-              No imported repositories are available. Import a GitHub
-              repository first.
+              No imported repositories are available in this organization.
+              Import a GitHub repository first.
             </p>
           </div>
         ) : (
@@ -419,7 +512,7 @@ export default function SecurityScansPage() {
 
             <button
               onClick={handleStartScan}
-              disabled={startingScan || !selectedRepositoryId}
+              disabled={startingScan || selectedRepositoryId === ""}
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-5 py-3 text-sm font-medium text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
             >
               {startingScan ? (
@@ -446,8 +539,9 @@ export default function SecurityScansPage() {
             <h2 className="font-semibold text-primary">
               Scan execution history
             </h2>
+
             <p className="mt-1 text-xs text-secondary">
-              Scan records across your imported repositories.
+              Scan records across this organization's imported repositories.
             </p>
           </div>
 
@@ -459,9 +553,11 @@ export default function SecurityScansPage() {
         {scans.length === 0 ? (
           <div className="px-5 py-14 text-center">
             <ScanLine size={32} className="mx-auto text-muted" />
+
             <p className="mt-3 font-medium text-primary">
               No scans have been created yet
             </p>
+
             <p className="mt-1 text-sm text-secondary">
               Select a repository above to start your first scan.
             </p>
@@ -495,7 +591,8 @@ export default function SecurityScansPage() {
                       </td>
 
                       <td className="px-5 py-4 text-sm text-secondary">
-                        {repository?.name || `Repository #${scan.repository_id}`}
+                        {repository?.name ||
+                          `Repository #${scan.repository_id}`}
                       </td>
 
                       <td className="px-5 py-4 text-sm text-secondary">
@@ -538,6 +635,7 @@ function SummaryCard({
     <div className="rounded-xl border border-border bg-surface p-5 shadow-sm">
       <div className="flex items-center justify-between">
         <p className="text-sm text-secondary">{label}</p>
+
         <div className="rounded-lg bg-accent-subtle p-2 text-accent">
           <Icon size={18} />
         </div>

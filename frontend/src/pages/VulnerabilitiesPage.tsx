@@ -1,5 +1,4 @@
-
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Search,
@@ -11,19 +10,20 @@ import {
   X,
   Activity,
   Target,
-  Globe,
   Gauge,
+  LoaderCircle,
 } from "lucide-react";
 
 import {
   dashboardService,
   type Vulnerability,
   type Repository,
-  type Organization,
-  type Scan,
 } from "../services/dashboard";
 
+import { useOrganization } from "../contexts/OrganizationContext";
+
 interface VulnerabilityRow extends Vulnerability {
+  scan_id: number;
   repository_name: string;
   risk_score: number | null;
   risk_level: string | null;
@@ -107,87 +107,147 @@ function DetailItem({
 }
 
 export default function VulnerabilitiesPage() {
+  const {
+    selectedOrganization,
+    selectedOrganizationId,
+    loading: organizationLoading,
+  } = useOrganization();
+
   const [rows, setRows] = useState<VulnerabilityRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [severityFilter, setSeverityFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+
   const [selectedFinding, setSelectedFinding] =
     useState<VulnerabilityRow | null>(null);
 
-  const loadVulnerabilities = useCallback(async () => {
-    setLoading(true);
-    setError("");
+  // Prevent older organization requests from updating the current workspace.
+  const loadRequestId = useRef(0);
 
-    try {
-      const organizations: Organization[] =
-        await dashboardService.getOrganizations();
+  // Load vulnerability findings for the selected organization only.
+  const loadVulnerabilities = useCallback(
+    async (organizationId: number | null) => {
+      const requestId = ++loadRequestId.current;
 
-      const repositoryGroups = await Promise.all(
-        organizations.map((organization) =>
-          dashboardService.getRepositories(organization.id)
-        )
-      );
+      if (organizationId === null) {
+        setRows([]);
+        setSelectedFinding(null);
+        setLoading(false);
+        return;
+      }
 
-      const repositories: Repository[] = repositoryGroups.flat();
+      setLoading(true);
+      setError("");
+      setRows([]);
+      setSelectedFinding(null);
 
-      const scanGroups = await Promise.all(
-        repositories.map((repository) =>
-          dashboardService.getScans(repository.id)
-        )
-      );
+      try {
+        // Get repositories belonging to the selected organization.
+        const repositories: Repository[] =
+          await dashboardService.getRepositories(organizationId);
 
-      const scanRecords: {
-        scan: Scan;
-        repository_name: string;
-      }[] = [];
+        if (requestId !== loadRequestId.current) return;
 
-      scanGroups.forEach((scans, index) => {
-        scans.forEach((scan) => {
-          scanRecords.push({
-            scan,
-            repository_name: repositories[index].full_name,
-          });
-        });
-      });
+        if (repositories.length === 0) {
+          setRows([]);
+          return;
+        }
 
-      const vulnerabilityGroups = await Promise.all(
-        scanRecords.map(async ({ scan, repository_name }) => {
-          if (scan.status !== "completed") {
-            return [];
-          }
+        // Fetch scans for all repositories.
+        const scanGroups = await Promise.all(
+          repositories.map((repository) =>
+            dashboardService.getScans(repository.id)
+          )
+        );
 
-          const findings =
-            await dashboardService.getVulnerabilities(scan.id);
+        if (requestId !== loadRequestId.current) return;
 
-          return findings.map((finding) => ({
-            ...finding,
-            repository_name,
-            risk_score: finding.risk_score ?? null,
-            risk_level: finding.risk_level ?? null,
-            exploitability_score: finding.exploitability_score ?? null,
-            asset_criticality_score: finding.asset_criticality_score ?? null,
-            exposure_score: finding.exposure_score ?? null,
-          }));
-        })
-      );
+        // Collect all completed scans with their repository names.
+        const completedScans = repositories.flatMap(
+          (repository, index) =>
+            scanGroups[index]
+              .filter(
+                (scan) => scan.status.toLowerCase() === "completed"
+              )
+              .map((scan) => ({
+                scan,
+                repository_name: repository.full_name,
+              }))
+        );
 
-      setRows(vulnerabilityGroups.flat());
-    } catch (err) {
-      console.error("Failed to load vulnerabilities:", err);
-      setError(
-        "Unable to load vulnerability data. Please check your backend connection and try again."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+        // Sort scans by ID: newest first.
+        completedScans.sort((a, b) => b.scan.id - a.scan.id);
 
+        // Fetch findings from every completed scan.
+        const vulnerabilityGroups = await Promise.all(
+          completedScans.map(async ({ scan, repository_name }) => {
+            const findings =
+              await dashboardService.getVulnerabilities(scan.id);
+
+            return findings.map((finding) => ({
+              ...finding,
+              scan_id: scan.id,
+              repository_name,
+              risk_score: finding.risk_score ?? null,
+              risk_level: finding.risk_level ?? null,
+              exploitability_score:
+                finding.exploitability_score ?? null,
+              asset_criticality_score:
+                finding.asset_criticality_score ?? null,
+              exposure_score: finding.exposure_score ?? null,
+            }));
+          })
+        );
+
+        if (requestId !== loadRequestId.current) return;
+
+        // Sort findings by Scan ID, then Finding ID.
+        const allFindings = vulnerabilityGroups
+          .flat()
+          .sort(
+            (a, b) =>
+              b.scan_id - a.scan_id || b.id - a.id
+          );
+
+        setRows(allFindings);
+      } catch (err) {
+        console.error("Failed to load vulnerabilities:", err);
+
+        if (requestId === loadRequestId.current) {
+          const message =
+            err instanceof Error
+              ? err.message
+              : "Unable to load vulnerability data. Please try again.";
+
+          setError(message);
+        }
+      } finally {
+        if (requestId === loadRequestId.current) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Reload findings whenever the selected organization changes.
   useEffect(() => {
-    loadVulnerabilities();
-  }, [loadVulnerabilities]);
+    if (organizationLoading) return;
 
+    loadVulnerabilities(selectedOrganizationId);
+
+    return () => {
+      loadRequestId.current++;
+    };
+  }, [
+    organizationLoading,
+    selectedOrganizationId,
+    loadVulnerabilities,
+  ]);
+
+  // Search and filter findings.
   const filteredRows = useMemo(() => {
     return rows.filter((finding) => {
       const query = search.toLowerCase();
@@ -250,6 +310,40 @@ export default function VulnerabilitiesPage() {
     },
   ];
 
+  // Organization context loading.
+  if (organizationLoading) {
+    return (
+      <div className="flex min-h-96 items-center justify-center">
+        <div className="text-center">
+          <LoaderCircle
+            size={30}
+            className="mx-auto animate-spin text-accent"
+          />
+          <p className="mt-3 text-sm text-secondary">
+            Loading organization workspace...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // No organization selected.
+  if (selectedOrganizationId === null) {
+    return (
+      <div className="rounded-xl border border-border bg-surface p-8 text-center">
+        <AlertTriangle size={30} className="mx-auto text-muted" />
+
+        <h2 className="mt-3 font-semibold text-primary">
+          No organization selected
+        </h2>
+
+        <p className="mt-2 text-sm text-secondary">
+          Create or select an organization to view vulnerability findings.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-7">
       {/* Page heading */}
@@ -266,11 +360,15 @@ export default function VulnerabilitiesPage() {
           <p className="mt-1 text-sm text-secondary">
             Review security findings, prioritize risks and track remediation.
           </p>
+
+          <p className="mt-2 text-xs font-medium text-accent">
+            Organization: {selectedOrganization?.name || "Selected workspace"}
+          </p>
         </div>
 
         <button
           type="button"
-          onClick={loadVulnerabilities}
+          onClick={() => loadVulnerabilities(selectedOrganizationId)}
           disabled={loading}
           className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-4 py-2.5 text-sm font-medium text-secondary transition hover:bg-subtle disabled:opacity-50"
         >
@@ -393,6 +491,7 @@ export default function VulnerabilitiesPage() {
               <tr>
                 <th className="px-5 py-4">Finding</th>
                 <th className="px-5 py-4">Repository</th>
+                <th className="px-5 py-4">Scan ID</th>
                 <th className="px-5 py-4">Scanner</th>
                 <th className="px-5 py-4">Severity</th>
                 <th className="px-5 py-4">CVSS</th>
@@ -405,7 +504,7 @@ export default function VulnerabilitiesPage() {
               {loading ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-5 py-12 text-center text-secondary"
                   >
                     Loading vulnerability findings...
@@ -414,7 +513,7 @@ export default function VulnerabilitiesPage() {
               ) : filteredRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-5 py-12 text-center text-secondary"
                   >
                     No vulnerability findings match your filters.
@@ -438,6 +537,10 @@ export default function VulnerabilitiesPage() {
 
                     <td className="px-5 py-4 text-secondary">
                       {finding.repository_name}
+                    </td>
+
+                    <td className="px-5 py-4 text-secondary">
+                      #{finding.scan_id}
                     </td>
 
                     <td className="px-5 py-4">

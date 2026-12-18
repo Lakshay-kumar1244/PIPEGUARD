@@ -1,6 +1,7 @@
 import os
 from datetime import datetime, timedelta, timezone
-
+import secrets
+import hashlib
 import jwt
 from dotenv import load_dotenv
 from pathlib import Path
@@ -56,3 +57,13 @@ def decode_access_token(token: str):
 
     except jwt.InvalidTokenError:
         return None
+
+
+def generate_cicd_token() -> str:
+    """Generate a cryptographically secure CI/CD API token."""
+    return "pg_ci_" + secrets.token_urlsafe(32)
+
+
+def hash_cicd_token(token: str) -> str:
+    """Return the SHA-256 hash of a CI/CD API token."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()

@@ -9,7 +9,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 TRIVY_CACHE = PROJECT_ROOT / "infrastructure" / "trivy-cache"
 
-TRIVY_EXECUTION_TIMEOUT = 1800  # 30 minutes
+TRIVY_EXECUTION_TIMEOUT = 4200  # 70 minutes
 TRIVY_CONTAINER_STOP_TIMEOUT = 30
 
 
@@ -17,6 +17,7 @@ def run_trivy_scan(source_path: str) -> list:
     """
     Run Trivy filesystem vulnerability scanning using Docker
     and a persistent vulnerability database cache.
+    Return validated vulnerability findings.
     """
 
     source = Path(source_path).resolve()
@@ -32,7 +33,6 @@ def run_trivy_scan(source_path: str) -> list:
 
         report_path = Path(temp_dir) / "trivy-report.json"
 
-        # Generate a unique container name for this scan.
         container_name = (
             f"pipeguard-trivy-{uuid.uuid4().hex[:12]}"
         )
@@ -47,15 +47,12 @@ def run_trivy_scan(source_path: str) -> list:
             "--name",
             container_name,
 
-            # Mount source repository as read-only.
             "-v",
             f"{source}:/scan:ro",
 
-            # Mount temporary report directory.
             "-v",
             f"{report_path.parent}:/report",
 
-            # Persist Trivy vulnerability database.
             "-v",
             f"{TRIVY_CACHE.resolve()}:/root/.cache/trivy",
 
@@ -64,6 +61,12 @@ def run_trivy_scan(source_path: str) -> list:
 
             "--cache-dir",
             "/root/.cache/trivy",
+
+            "--db-repository",
+            "mirror.gcr.io/aquasec/trivy-db:2",
+
+            "--db-repository",
+            "ghcr.io/aquasecurity/trivy-db:2",
 
             "--scanners",
             "vuln",
@@ -92,7 +95,6 @@ def run_trivy_scan(source_path: str) -> list:
             )
 
         except subprocess.TimeoutExpired:
-            # Stop the specific Docker container if Python times out.
             try:
                 subprocess.run(
                     [
@@ -112,7 +114,7 @@ def run_trivy_scan(source_path: str) -> list:
                 pass
 
             raise RuntimeError(
-                "Trivy scan exceeded the 30-minute execution limit."
+                "Trivy scan exceeded the 70-minute execution limit."
             )
 
         if result.returncode != 0:
@@ -125,22 +127,81 @@ def run_trivy_scan(source_path: str) -> list:
                 "Trivy did not generate a report"
             )
 
-        # Parse Trivy JSON report.
-        with report_path.open(
-            "r",
-            encoding="utf-8"
-        ) as report_file:
+        # Parse and validate Trivy JSON report.
+        try:
+            with report_path.open(
+                "r",
+                encoding="utf-8"
+            ) as report_file:
+                report = json.load(report_file)
 
-            report = json.load(report_file)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(
+                "Trivy generated invalid JSON"
+            ) from error
+
+        if not isinstance(report, dict):
+            raise RuntimeError(
+                "Invalid Trivy report: expected a JSON object"
+            )
+
+        results = report.get("Results")
+
+        if results is not None and not isinstance(results, list):
+            raise RuntimeError(
+                "Invalid Trivy report: Results must be a list"
+            )
 
         findings = []
 
-        for result_item in report.get("Results") or []:
+        for index, result_item in enumerate(results or []):
 
-            for vulnerability in (
-                result_item.get("Vulnerabilities") or []
-            ):
+            if not isinstance(result_item, dict):
+                raise RuntimeError(
+                    f"Invalid Trivy result at index {index}"
+                )
+
+            vulnerabilities = result_item.get("Vulnerabilities")
+
+            if vulnerabilities is None:
+                continue
+
+            if not isinstance(vulnerabilities, list):
+                raise RuntimeError(
+                    f"Invalid vulnerabilities list at result {index}"
+                )
+
+            for vulnerability in vulnerabilities:
+
+                if not isinstance(vulnerability, dict):
+                    raise RuntimeError(
+                        "Invalid Trivy vulnerability record"
+                    )
+
+                vulnerability_id = vulnerability.get(
+                    "VulnerabilityID"
+                )
+
+                package_name = vulnerability.get("PkgName")
+
+                if (
+                    not isinstance(vulnerability_id, str)
+                    or not vulnerability_id.strip()
+                ):
+                    raise RuntimeError(
+                        "Trivy finding has an invalid VulnerabilityID"
+                    )
+
+                if (
+                    not isinstance(package_name, str)
+                    or not package_name.strip()
+                ):
+                    raise RuntimeError(
+                        "Trivy finding has an invalid PkgName"
+                    )
+
                 vulnerability["Target"] = result_item.get("Target")
+
                 findings.append(vulnerability)
 
         return findings

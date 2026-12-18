@@ -1,6 +1,5 @@
-
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ShieldCheck, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { authService } from "../services/auth";
 
@@ -128,6 +127,16 @@ export default function LoginPage() {
 
           </form>
         </section>
+
+        <p className="mt-6 text-center text-sm text-secondary">
+          Don't have an account?{" "}
+          <Link
+            to="/signup"
+            className="font-semibold text-accent hover:underline"
+          >
+            Create an account
+          </Link>
+        </p>
 
         <p className="mt-6 text-center text-xs text-muted">
           Secure access to your software security workspace.

@@ -1,11 +1,24 @@
 
 import api from "./api";
 
+// ================= ORGANIZATION =================
+
 export interface Organization {
   id: number;
   name: string;
   owner_id: number;
 }
+export interface UserProfile {
+  id: number;
+  full_name: string;
+  email: string;
+  is_active: boolean;
+}
+
+export interface OrganizationCreate {
+  name: string;
+}
+// ================= REPOSITORY =================
 
 export interface Repository {
   id: number;
@@ -19,13 +32,16 @@ export interface Repository {
   exposure_score: number;
 }
 
+// ================= SCANS =================
+
 export interface Scan {
   id: number;
   repository_id: number;
-  triggered_by_user_id: number;
+  triggered_by_user_id: number | null;
   scan_type: string;
   status: string;
   pipeline_status: string | null;
+  created_at: string;
 }
 
 export interface CreateScanResponse {
@@ -41,6 +57,8 @@ export interface ExecuteScanResponse {
   status: string;
   message: string;
 }
+
+// ================= VULNERABILITIES =================
 
 export interface Vulnerability {
   id: number;
@@ -66,6 +84,8 @@ export interface Vulnerability {
   remediation: string | null;
   status: string;
 }
+
+// ================= GITHUB =================
 
 export interface GitHubConnection {
   id: number;
@@ -95,12 +115,54 @@ export interface ImportRepositoryResponse {
   organization_id: number;
 }
 
+// ================= SECURITY POLICIES =================
+
+export interface Policy {
+  id: number;
+  organization_id: number;
+  name: string;
+  description: string | null;
+  rules: Record<string, string>;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string | null;
+}
+
+export interface PolicyCreate {
+  name: string;
+  description?: string | null;
+  rules: Record<string, string>;
+  is_active: boolean;
+}
+
+export interface PolicyUpdate {
+  name?: string;
+  description?: string | null;
+  rules?: Record<string, string>;
+  is_active?: boolean;
+}
+
+// ================= DASHBOARD SERVICE =================
+
 export const dashboardService = {
+  // Organizations
   async getOrganizations() {
     const response = await api.get<Organization[]>("/organizations");
     return response.data;
   },
+  async getMyProfile() {
+  const response = await api.get<UserProfile>("/auth/me");
+  return response.data;
+  },
 
+  async createOrganization(organization: OrganizationCreate) {
+    const response = await api.post<Organization>(
+      "/organizations",
+      organization
+    );
+    return response.data;
+  },
+  // Repositories
   async getRepositories(organizationId: number) {
     const response = await api.get<Repository[]>(
       `/organizations/${organizationId}/repositories`
@@ -108,13 +170,22 @@ export const dashboardService = {
     return response.data;
   },
 
+  // Scans
   async getScans(repositoryId: number) {
     const response = await api.get<Scan[]>(
       `/repositories/${repositoryId}/scans`
     );
     return response.data;
   },
+  // Get scans across all repositories
+  async getAllScans(repositoryIds: number[]) {
+    const results = await Promise.all(
+      repositoryIds.map((repositoryId) => this.getScans(repositoryId))
+    );
 
+    return results.flat();
+  },
+  // Vulnerabilities
   async getVulnerabilities(scanId: number) {
     const response = await api.get<Vulnerability[]>(
       `/scans/${scanId}/vulnerabilities`
@@ -130,10 +201,19 @@ export const dashboardService = {
     return results.flat();
   },
 
+  // GitHub Connections
   async getGitHubConnections() {
     const response = await api.get<GitHubConnection[]>(
       "/github/connections"
     );
+    return response.data;
+  },
+
+  async getGitHubAuthorizationUrl() {
+    const response = await api.get<{ authorization_url: string }>(
+      "/github/connect"
+    );
+
     return response.data;
   },
 
@@ -155,6 +235,35 @@ export const dashboardService = {
     return response.data;
   },
 
+  // Security Policies
+  async getPolicies(organizationId: number) {
+    const response = await api.get<Policy[]>(
+      `/organizations/${organizationId}/policies`
+    );
+    return response.data;
+  },
+
+  async createPolicy(organizationId: number, policy: PolicyCreate) {
+    const response = await api.post<Policy>(
+      `/organizations/${organizationId}/policies`,
+      policy
+    );
+    return response.data;
+  },
+
+  async updatePolicy(policyId: number, policy: PolicyUpdate) {
+    const response = await api.patch<Policy>(
+      `/policies/${policyId}`,
+      policy
+    );
+    return response.data;
+  },
+
+  async deletePolicy(policyId: number) {
+    await api.delete(`/policies/${policyId}`);
+  },
+
+  // Scan Management
   async createScan(repositoryId: number, scanType: string) {
     const response = await api.post<CreateScanResponse>(
       `/repositories/${repositoryId}/scans`,

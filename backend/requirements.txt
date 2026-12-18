@@ -26,3 +26,8 @@ tzdata==2026.6
 uvicorn==0.54.0
 watchfiles==1.3.0
 websockets==17.4
+argon2-cffi==25.1.0
+cryptography==50.0.2
+pwdlib==0.4.2
+PyJWT==2.15.1
+slowapi==0.1.10

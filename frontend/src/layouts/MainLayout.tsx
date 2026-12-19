@@ -4,7 +4,6 @@ import { useNavigate, NavLink, Outlet } from "react-router-dom";
 
 import {
   Activity,
-  Bell,
   CircleHelp,
   FileBarChart,
   FolderGit2,

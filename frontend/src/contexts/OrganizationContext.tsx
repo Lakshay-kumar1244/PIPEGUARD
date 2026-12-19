@@ -21,6 +21,7 @@ interface OrganizationContextType {
   error: string | null;
   selectOrganization: (organizationId: number) => void;
   refreshOrganizations: () => Promise<void>;
+  createOrganization: (name: string) => Promise<Organization>;
 }
 
 const OrganizationContext =
@@ -78,6 +79,30 @@ export function OrganizationProvider({
     }
   }, []);
 
+  const createOrganization = useCallback(
+    async (name: string) => {
+      const organization =
+        await dashboardService.createOrganization({
+          name: name.trim(),
+        });
+
+      setOrganizations((previous) => [
+        ...previous,
+        organization,
+      ]);
+
+      setSelectedOrganizationId(organization.id);
+
+      sessionStorage.setItem(
+        "pipeguard_selected_organization",
+        String(organization.id)
+      );
+
+      return organization;
+    },
+    []
+  );
+
   useEffect(() => {
     refreshOrganizations();
   }, [refreshOrganizations]);
@@ -106,6 +131,7 @@ export function OrganizationProvider({
         error,
         selectOrganization,
         refreshOrganizations,
+        createOrganization,
       }}
     >
       {children}

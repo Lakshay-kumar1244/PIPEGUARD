@@ -115,8 +115,12 @@ export default function SecurityScansPage() {
   const loadRequestId = useRef(0);
 
   // Load repositories and scans for the selected organization.
+  // Silent mode refreshes data without replacing the existing page.
   const loadWorkspace = useCallback(
-    async (organizationId: number | null) => {
+    async (
+      organizationId: number | null,
+      silent = false
+    ) => {
       const requestId = ++loadRequestId.current;
 
       if (organizationId === null) {
@@ -128,13 +132,15 @@ export default function SecurityScansPage() {
       }
 
       try {
-        setLoading(true);
-        setError("");
+        if (!silent) {
+          setLoading(true);
+          setError("");
 
-        // Clear old organization's data while loading the new workspace.
-        setRepositories([]);
-        setScans([]);
-        setSelectedRepositoryId("");
+          // Clear old organization's data while loading a new workspace.
+          setRepositories([]);
+          setScans([]);
+          setSelectedRepositoryId("");
+        }
 
         const repoList =
           await dashboardService.getRepositories(organizationId);
@@ -149,7 +155,12 @@ export default function SecurityScansPage() {
           return;
         }
 
-        setSelectedRepositoryId(repoList[0].id);
+        // Preserve the selected repository if it still exists.
+        setSelectedRepositoryId((currentId) =>
+          repoList.some((repository) => repository.id === currentId)
+            ? currentId
+            : repoList[0].id
+        );
 
         const scanGroups = await Promise.all(
           repoList.map((repository) =>
@@ -167,12 +178,16 @@ export default function SecurityScansPage() {
       } catch (err) {
         if (requestId === loadRequestId.current) {
           setError(getErrorMessage(err));
-          setRepositories([]);
-          setScans([]);
-          setSelectedRepositoryId("");
+
+          // Preserve existing data when a silent refresh fails.
+          if (!silent) {
+            setRepositories([]);
+            setScans([]);
+            setSelectedRepositoryId("");
+          }
         }
       } finally {
-        if (requestId === loadRequestId.current) {
+        if (requestId === loadRequestId.current && !silent) {
           setLoading(false);
         }
       }
@@ -237,13 +252,13 @@ export default function SecurityScansPage() {
     };
   }, [scans, repositories]);
 
-  // Refresh the currently selected organization's data.
+  // Refresh data without triggering the full-page loading state.
   async function handleRefresh() {
     try {
       setRefreshing(true);
       setError("");
 
-      await loadWorkspace(selectedOrganizationId);
+      await loadWorkspace(selectedOrganizationId, true);
     } finally {
       setRefreshing(false);
     }
@@ -390,6 +405,7 @@ export default function SecurityScansPage() {
         </div>
 
         <button
+          type="button"
           onClick={handleRefresh}
           disabled={refreshing}
           className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-4 py-2.5 text-sm font-medium text-primary hover:bg-subtle disabled:opacity-60"
@@ -398,7 +414,7 @@ export default function SecurityScansPage() {
             size={16}
             className={refreshing ? "animate-spin" : ""}
           />
-          Refresh
+          {refreshing ? "Refreshing..." : "Refresh"}
         </button>
       </div>
 
@@ -437,6 +453,7 @@ export default function SecurityScansPage() {
           <span className="flex-1">{error}</span>
 
           <button
+            type="button"
             onClick={() => setError("")}
             aria-label="Dismiss error"
           >
@@ -511,6 +528,7 @@ export default function SecurityScansPage() {
             </div>
 
             <button
+              type="button"
               onClick={handleStartScan}
               disabled={startingScan || selectedRepositoryId === ""}
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-5 py-3 text-sm font-medium text-white hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"

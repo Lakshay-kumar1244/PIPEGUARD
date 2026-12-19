@@ -16,6 +16,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Terminal,
+  Plus,
+  X,
 } from "lucide-react";
 
 import { authService, type AuthUser } from "../services/auth";
@@ -53,15 +55,19 @@ export default function MainLayout() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Shared organization context
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [organizationName, setOrganizationName] = useState("");
+  const [creatingOrganization, setCreatingOrganization] = useState(false);
+  const [organizationError, setOrganizationError] = useState<string | null>(null);
+
   const {
     organizations,
     selectedOrganizationId,
     loading: organizationLoading,
     selectOrganization,
+    createOrganization,
   } = useOrganization();
 
-  // Load authenticated user
   useEffect(() => {
     let active = true;
 
@@ -91,7 +97,6 @@ export default function MainLayout() {
     };
   }, [navigate]);
 
-  // Handle organization selection
   function handleOrganizationChange(
     event: React.ChangeEvent<HTMLSelectElement>
   ) {
@@ -102,13 +107,43 @@ export default function MainLayout() {
     }
   }
 
-  // Logout
+  async function handleCreateOrganization(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+
+    const name = organizationName.trim();
+
+    if (!name) {
+      setOrganizationError("Please enter an organization name.");
+      return;
+    }
+
+    setCreatingOrganization(true);
+    setOrganizationError(null);
+
+    try {
+      await createOrganization(name);
+
+      setOrganizationName("");
+      setShowCreateModal(false);
+    } catch (error: any) {
+      console.error("Organization creation failed:", error);
+
+      setOrganizationError(
+        error?.response?.data?.detail ||
+          "Unable to create organization. Please try again."
+      );
+    } finally {
+      setCreatingOrganization(false);
+    }
+  }
+
   function handleLogout() {
     authService.logout();
     navigate("/login", { replace: true });
   }
 
-  // User initials
   const initials = user?.full_name
     ? user.full_name
         .trim()
@@ -140,38 +175,71 @@ export default function MainLayout() {
             </p>
           </div>
         </div>
-
+                
         {/* Organization Selector */}
         <div className="mx-3 mt-5 rounded-lg border border-border bg-background p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
-            Current workspace
-          </p>
-
-          <select
-            value={
-              selectedOrganizationId !== null
-                ? String(selectedOrganizationId)
-                : ""
-            }
-            onChange={handleOrganizationChange}
-            disabled={organizationLoading || organizations.length === 0}
-            className="mt-2 w-full bg-transparent text-sm font-semibold text-primary outline-none disabled:cursor-not-allowed"
-          >
-            {organizationLoading ? (
-              <option value="">Loading organizations...</option>
-            ) : organizations.length === 0 ? (
-              <option value="">No organizations found</option>
-            ) : (
-              organizations.map((organization) => (
-                <option
-                  key={organization.id}
-                  value={String(organization.id)}
-                >
-                  {organization.name}
-                </option>
-              ))
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
+                Current workspace
+              </p>
+        
+              <select
+                value={
+                  selectedOrganizationId !== null
+                    ? String(selectedOrganizationId)
+                    : ""
+                }
+                onChange={handleOrganizationChange}
+                disabled={organizationLoading || organizations.length === 0}
+                className="mt-2 w-full bg-transparent text-sm font-semibold text-primary outline-none disabled:cursor-not-allowed"
+              >
+                {organizationLoading ? (
+                  <option value="">Loading organizations...</option>
+                ) : organizations.length === 0 ? (
+                  <option value="">No organizations found</option>
+                ) : (
+                  organizations.map((organization) => (
+                    <option
+                      key={organization.id}
+                      value={String(organization.id)}
+                    >
+                      {organization.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+        
+            {organizations.length > 0 && !organizationLoading && (
+              <button
+                type="button"
+                title="Create another organization"
+                aria-label="Create another organization"
+                onClick={() => {
+                  setOrganizationError(null);
+                  setShowCreateModal(true);
+                }}
+                className="mt-4 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-accent transition hover:bg-accent-subtle"
+              >
+                <Plus size={17} />
+              </button>
             )}
-          </select>
+          </div>
+        
+          {!organizationLoading && organizations.length === 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setOrganizationError(null);
+                setShowCreateModal(true);
+              }}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-xs font-semibold text-accent transition hover:bg-accent-subtle"
+            >
+              <Plus size={15} />
+              Create Organization
+            </button>
+          )}
         </div>
 
         {/* Navigation */}
@@ -245,7 +313,6 @@ export default function MainLayout() {
 
         {/* Header */}
         <header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-border bg-surface/95 px-5 backdrop-blur md:px-8">
-
           <div>
             <p className="text-xs text-muted">
               Security workspace
@@ -256,14 +323,14 @@ export default function MainLayout() {
           </div>
 
           <div className="flex items-center gap-4">
-            <button
+            {/* <button
               type="button"
               aria-label="Notifications"
               className="relative rounded-lg p-2 text-secondary transition hover:bg-subtle"
             >
               <Bell size={19} />
               <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-accent" />
-            </button>
+            </button> */}
 
             <div className="flex items-center gap-2 border-l border-border pl-4">
               <div className="flex h-9 w-9 items-center justify-center rounded-full bg-accent-subtle text-sm font-semibold text-accent">
@@ -297,6 +364,100 @@ export default function MainLayout() {
           <Outlet />
         </main>
       </div>
+
+      {/* Create Organization Modal */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => {
+            if (!creatingOrganization) {
+              setShowCreateModal(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-organization-title"
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mb-5 flex items-center justify-between">
+              <div>
+                <h2
+                  id="create-organization-title"
+                  className="text-lg font-bold"
+                >
+                  Create Organization
+                </h2>
+                <p className="mt-1 text-sm text-secondary">
+                  Set up a workspace for your repositories and security scans.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={creatingOrganization}
+                onClick={() => setShowCreateModal(false)}
+                className="rounded-lg p-2 text-secondary hover:bg-subtle"
+                aria-label="Close modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateOrganization}>
+              <label
+                htmlFor="organization-name"
+                className="mb-2 block text-sm font-medium"
+              >
+                Organization name
+              </label>
+
+              <input
+                id="organization-name"
+                type="text"
+                value={organizationName}
+                onChange={(event) => {
+                  setOrganizationName(event.target.value);
+                  setOrganizationError(null);
+                }}
+                placeholder="e.g. PIPEGUARD Security Team"
+                maxLength={100}
+                required
+                autoFocus
+                disabled={creatingOrganization}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2.5 text-sm text-primary outline-none transition focus:border-accent"
+              />
+
+              {organizationError && (
+                <p className="mt-2 text-sm text-red-500">
+                  {organizationError}
+                </p>
+              )}
+
+              <div className="mt-6 flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={creatingOrganization}
+                  onClick={() => setShowCreateModal(false)}
+                  className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-subtle disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={creatingOrganization || !organizationName.trim()}
+                  className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {creatingOrganization ? "Creating..." : "Create Organization"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

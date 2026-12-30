@@ -1,9 +1,11 @@
 
 FROM python:3.12-slim
 
-# Install Docker CLI for scanner container execution
+# Install Git and Docker CLI for repository cloning and scanner execution
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends docker.io \
+    && apt-get install -y --no-install-recommends \
+        git \
+        docker.io \
     && rm -rf /var/lib/apt/lists/*
 
 # Set project working directory

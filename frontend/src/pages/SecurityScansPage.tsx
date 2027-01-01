@@ -265,55 +265,39 @@ export default function SecurityScansPage() {
   }
 
   // Create and execute a full security scan.
+
+  // Create and execute a full security scan.
   async function handleStartScan() {
     const repositoryId = selectedRepositoryId;
-
+  
     if (repositoryId === "") {
       setError("Please select a repository first.");
       return;
     }
-
+  
     try {
       setStartingScan(true);
       setError("");
       setSuccess("");
-
+  
       const createdScan = await dashboardService.createScan(
         repositoryId,
         "full"
       );
-
-      let executionErrorMessage = "";
-
-      try {
-        await dashboardService.executeScan(
-          repositoryId,
-          createdScan.id
-        );
-
-        setSuccess(
-          `Scan #${createdScan.id} has been queued successfully.`
-        );
-      } catch (executionError) {
-        executionErrorMessage =
-          `Scan #${createdScan.id} was created but execution could not be scheduled: ${getErrorMessage(
-            executionError
-          )}`;
-      }
-
+  
+      setSuccess(
+        `Scan #${createdScan.id} has been started successfully.`
+      );
+  
       await loadWorkspace(selectedOrganizationId);
-
-      // Preserve the execution error after refreshing workspace data.
-      if (executionErrorMessage) {
-        setSuccess("");
-        setError(executionErrorMessage);
-      }
+  
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
       setStartingScan(false);
     }
   }
+
 
   const selectedRepository = repositories.find(
     (repository) => repository.id === selectedRepositoryId

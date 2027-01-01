@@ -18,6 +18,30 @@ export interface UserProfile {
 export interface OrganizationCreate {
   name: string;
 }
+
+// ================= CI/CD TOKENS =================
+
+export interface CICDToken {
+  id: number;
+  organization_id: number;
+  name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface CICDTokenCreate {
+  name: string;
+}
+
+export interface CICDTokenCreateResponse extends CICDToken {
+  token: string;
+}
+
+export interface CICDTokenRevokeResponse {
+  message: string;
+  token_id: number;
+}
+
 // ================= REPOSITORY =================
 
 export interface Repository {
@@ -162,6 +186,33 @@ export const dashboardService = {
     );
     return response.data;
   },
+    // CI/CD Token Management
+  async getCICDTokens(organizationId: number) {
+    const response = await api.get<CICDToken[]>(
+      `/organizations/${organizationId}/cicd-tokens`
+    );
+    return response.data;
+  },
+
+  async createCICDToken(
+    organizationId: number,
+    token: CICDTokenCreate
+  ) {
+    const response = await api.post<CICDTokenCreateResponse>(
+      `/organizations/${organizationId}/cicd-tokens`,
+      token
+    );
+    return response.data;
+  },
+
+  async revokeCICDToken(organizationId: number, tokenId: number) {
+    const response = await api.delete<CICDTokenRevokeResponse>(
+      `/organizations/${organizationId}/cicd-tokens/${tokenId}`
+    );
+    return response.data;
+  },
+
+
   // Repositories
   async getRepositories(organizationId: number) {
     const response = await api.get<Repository[]>(

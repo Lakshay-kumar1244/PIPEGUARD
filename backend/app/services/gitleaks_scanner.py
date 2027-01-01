@@ -1,12 +1,6 @@
 
 import json
-import subprocess
-import tempfile
-from pathlib import Path
-
-
-
-import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,7 +11,8 @@ REQUIRED_FIELDS = ("Fingerprint", "File", "StartLine")
 
 def run_gitleaks_scan(source_path: str) -> list:
     """
-    Run Gitleaks using Docker and return validated findings.
+    Run Gitleaks directly using its native binary
+    and return validated findings.
     """
 
     source = Path(source_path).resolve()
@@ -25,26 +20,19 @@ def run_gitleaks_scan(source_path: str) -> list:
     if not source.exists() or not source.is_dir():
         raise ValueError("Invalid source directory")
 
+    if shutil.which("gitleaks") is None:
+        raise RuntimeError("Gitleaks executable is not installed")
+
     with tempfile.TemporaryDirectory(prefix="pipeguard-") as temp_dir:
         report_path = Path(temp_dir) / "gitleaks-report.json"
 
         command = [
-            "docker",
-            "run",
-            "--rm",
-            "--network=none",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "-v",
-            f"{source}:/scan:ro",
-            "-v",
-            f"{report_path.parent}:/report",
-            "ghcr.io/gitleaks/gitleaks:latest",
+            "gitleaks",
             "detect",
-            "--source=/scan",
+            f"--source={source}",
             "--no-git",
             "--report-format=json",
-            "--report-path=/report/gitleaks-report.json",
+            f"--report-path={report_path}",
             "--exit-code=0",
         ]
 
@@ -58,13 +46,11 @@ def run_gitleaks_scan(source_path: str) -> list:
 
         if result.returncode != 0:
             raise RuntimeError(
-                f"Gitleaks execution failed: {result.stderr}"
+                f"Gitleaks execution failed: {result.stderr[-3000:]}"
             )
 
         if not report_path.exists():
-            raise RuntimeError(
-                "Gitleaks did not generate a report"
-            )
+            raise RuntimeError("Gitleaks did not generate a report")
 
         try:
             with report_path.open("r", encoding="utf-8") as file:
@@ -91,7 +77,10 @@ def run_gitleaks_scan(source_path: str) -> list:
                         f"Gitleaks finding {index} missing field: {field}"
                     )
 
-            if not isinstance(finding["Fingerprint"], str) or not finding["Fingerprint"].strip():
+            if (
+                not isinstance(finding["Fingerprint"], str)
+                or not finding["Fingerprint"].strip()
+            ):
                 raise RuntimeError(
                     f"Invalid Gitleaks fingerprint at index {index}"
                 )

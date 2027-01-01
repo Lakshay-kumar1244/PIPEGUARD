@@ -1,5 +1,6 @@
 
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -13,7 +14,7 @@ SEMGREP_RULES = (
 
 def run_semgrep_scan(source_path: str) -> list:
     """
-    Run Semgrep SAST scanning using Docker,
+    Run Semgrep SAST scanning directly using its native CLI,
     validate the JSON report and return findings.
     """
 
@@ -21,6 +22,9 @@ def run_semgrep_scan(source_path: str) -> list:
 
     if not source.exists() or not source.is_dir():
         raise ValueError("Invalid source directory")
+
+    if shutil.which("semgrep") is None:
+        raise RuntimeError("Semgrep executable is not installed")
 
     rule_file = SEMGREP_RULES / "pipeguard.yml"
 
@@ -36,27 +40,14 @@ def run_semgrep_scan(source_path: str) -> list:
         report_path = Path(temp_dir) / "semgrep-report.json"
 
         command = [
-            "docker",
-            "run",
-            "--rm",
-            "--network=none",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "-v",
-            f"{source}:/src:ro",
-            "-v",
-            f"{SEMGREP_RULES.resolve()}:/rules:ro",
-            "-v",
-            f"{report_path.parent}:/report",
-            "semgrep/semgrep:latest",
             "semgrep",
             "scan",
             "--config",
-            "/rules/pipeguard.yml",
+            str(rule_file.resolve()),
             "--json",
             "--output",
-            "/report/semgrep-report.json",
-            "/src",
+            str(report_path),
+            str(source),
         ]
 
         try:
